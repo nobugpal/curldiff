@@ -1,10 +1,15 @@
 """AC4: replay, baselines, and --save."""
 
+import gzip
 import json
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
+from unittest import mock
 
+from curldiff import replay
+from curldiff.errors import CurldiffError
 from tests.helpers import FixtureServer, run_cli
 
 
@@ -104,6 +109,53 @@ class ReplayTests(unittest.TestCase):
             bad_label = run_cli(["replay", "-c", curl, "--label", "../escape"], cwd=directory)
             self.assertEqual(bad_label.returncode, 2)
             self.assertFalse((Path(directory) / ".curldiff").exists())
+
+    def test_oversized_raw_body_is_rejected(self):
+        with FixtureServer({"data": "x" * 5000}) as server, tempfile.TemporaryDirectory() as directory:
+            curl = "curl '%s/api/data'" % server.url
+            with mock.patch.object(replay, "MAX_RESPONSE_BYTES", 256):
+                with self.assertRaises(CurldiffError) as caught:
+                    replay.replay_request(curl, label="raw", baseline_dir=directory)
+            self.assertIn("exceeds", str(caught.exception))
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_oversized_compressed_body_is_rejected(self):
+        raw_json = json.dumps({"data": "x" * 100000}).encode("utf-8")
+        compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+        raw_deflate = compressor.compress(raw_json) + compressor.flush()
+        cases = (
+            ("gzip", gzip.compress(raw_json)),
+            ("deflate", zlib.compress(raw_json)),
+            ("deflate-raw", raw_deflate),
+        )
+        for label, compressed in cases:
+            with self.subTest(encoding=label):
+                self.assertLess(len(compressed), 1024)
+                content_encoding = "deflate" if label == "deflate-raw" else label
+                with FixtureServer(raw_body=compressed, headers={"Content-Encoding": content_encoding}) as server:
+                    with tempfile.TemporaryDirectory() as directory:
+                        curl = "curl '%s/api/data'" % server.url
+                        with mock.patch.object(replay, "MAX_RESPONSE_BYTES", 1024):
+                            with self.assertRaises(CurldiffError) as caught:
+                                replay.replay_request(curl, label="bomb", baseline_dir=directory)
+                        self.assertIn("exceeds", str(caught.exception))
+                        self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_compressed_body_under_cap_still_decodes(self):
+        raw_json = json.dumps({"ok": True, "count": 7}).encode("utf-8")
+        cases = (
+            ("gzip", gzip.compress(raw_json)),
+            ("deflate", zlib.compress(raw_json)),
+        )
+        for encoding, compressed in cases:
+            with self.subTest(encoding=encoding):
+                with FixtureServer(raw_body=compressed, headers={"Content-Encoding": encoding}) as server:
+                    with tempfile.TemporaryDirectory() as directory:
+                        curl = "curl '%s/api/data'" % server.url
+                        with mock.patch.object(replay, "MAX_RESPONSE_BYTES", 1024):
+                            result = replay.replay_request(curl, label="small", baseline_dir=directory)
+                        self.assertEqual(result["status"], 0)
+                        self.assertTrue(result["baseline_saved"])
 
 
 if __name__ == "__main__":

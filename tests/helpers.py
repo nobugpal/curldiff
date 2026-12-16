@@ -50,9 +50,12 @@ class _FixtureHandler(BaseHTTPRequestHandler):
             "headers": dict(self.headers.items()),
             "body": body.decode("utf-8", "replace"),
         })
-        raw = json.dumps(owner.payload).encode("utf-8")
+        raw = owner.raw_body if owner.raw_body is not None else json.dumps(owner.payload).encode("utf-8")
         self.send_response(owner.status)
-        self.send_header("Content-Type", "application/json")
+        headers = {"Content-Type": "application/json"}
+        headers.update(owner.headers)
+        for name, value in headers.items():
+            self.send_header(name, str(value))
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -70,9 +73,11 @@ class _FixtureHandler(BaseHTTPRequestHandler):
 class FixtureServer:
     """Tiny loopback JSON server used by replay and serve tests."""
 
-    def __init__(self, payload=None, status=200):
+    def __init__(self, payload=None, status=200, raw_body=None, headers=None):
         self.payload = {"ok": True} if payload is None else payload
         self.status = status
+        self.raw_body = raw_body
+        self.headers = dict(headers or {})
         self.requests = []
         self._httpd = None
         self._thread = None

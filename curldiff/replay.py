@@ -1,6 +1,5 @@
 """Replay a curl request and compare its JSON response to a saved baseline."""
 
-import gzip
 import http.client
 import json
 import re
@@ -15,6 +14,7 @@ from .diff import apply_ignores, structural_diff
 from .errors import CurldiffError
 
 DEFAULT_TIMEOUT = 30.0
+MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 _LABEL_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _CHARSET_RE = re.compile(r"charset=([A-Za-z0-9._-]+)", re.IGNORECASE)
 
@@ -30,20 +30,56 @@ def _validate_label(label):
         raise CurldiffError("invalid label %r; use letters, digits, '.', '_' or '-'" % (label,))
 
 
+def _zlib_decompress_limited(raw, wbits, limit):
+    decompressor = zlib.decompressobj(wbits)
+    parts = []
+    total = 0
+    pending = raw
+    while pending:
+        remaining = limit - total
+        piece = decompressor.decompress(pending, remaining + 1)
+        total += len(piece)
+        if total > limit:
+            raise CurldiffError("decompressed response body exceeds %d bytes" % limit)
+        if piece:
+            parts.append(piece)
+        tail = decompressor.unconsumed_tail
+        if tail == pending and not piece:
+            raise CurldiffError("cannot decompress response: no progress")
+        pending = tail
+    tail = decompressor.flush()
+    total += len(tail)
+    if total > limit:
+        raise CurldiffError("decompressed response body exceeds %d bytes" % limit)
+    if not decompressor.eof:
+        raise zlib.error("incomplete or truncated compressed stream")
+    if tail:
+        parts.append(tail)
+    return b"".join(parts)
+
+
+def _decompress_limited(raw, encoding, limit):
+    if encoding in ("gzip", "x-gzip"):
+        try:
+            return _zlib_decompress_limited(raw, 16 + zlib.MAX_WBITS, limit)
+        except zlib.error as exc:
+            raise CurldiffError("cannot decompress response: %s" % exc) from exc
+    # Deflate is normally zlib-wrapped, but some servers send a raw stream.
+    try:
+        return _zlib_decompress_limited(raw, zlib.MAX_WBITS, limit)
+    except zlib.error as exc:
+        try:
+            return _zlib_decompress_limited(raw, -zlib.MAX_WBITS, limit)
+        except zlib.error as raw_exc:
+            raise CurldiffError("cannot decompress response: %s" % raw_exc) from exc
+
+
 def _decode_body(raw, headers):
     encoding = (headers.get("Content-Encoding") or "").strip().lower()
-    try:
-        if encoding in ("gzip", "x-gzip"):
-            raw = gzip.decompress(raw)
-        elif encoding == "deflate":
-            try:
-                raw = zlib.decompress(raw)
-            except zlib.error:
-                raw = zlib.decompress(raw, -zlib.MAX_WBITS)
-        elif encoding and encoding != "identity":
-            raise CurldiffError("unsupported Content-Encoding: %s" % encoding)
-    except (OSError, zlib.error) as exc:
-        raise CurldiffError("cannot decompress response: %s" % exc) from exc
+    if encoding in ("gzip", "x-gzip", "deflate"):
+        raw = _decompress_limited(raw, encoding, MAX_RESPONSE_BYTES)
+    elif encoding and encoding != "identity":
+        raise CurldiffError("unsupported Content-Encoding: %s" % encoding)
 
     charset = None
     match = _CHARSET_RE.search(headers.get("Content-Type") or "")
@@ -74,7 +110,9 @@ def _fetch_json(request_spec, timeout):
         raise CurldiffError("request failed: %s" % reason) from exc
 
     try:
-        raw = response.read()
+        raw = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise CurldiffError("response body exceeds %d bytes" % MAX_RESPONSE_BYTES)
         status = getattr(response, "status", None)
         if status is None:
             status = response.getcode()
