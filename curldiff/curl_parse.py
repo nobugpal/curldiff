@@ -2,6 +2,7 @@
 
 import base64
 import os
+import re
 import shlex
 from urllib.parse import urlparse
 
@@ -72,9 +73,16 @@ _VALUE_FLAGS = {
 
 _SHORT_WITH_VALUE = {"-X", "-H", "-d", "-u", "-A", "-e", "-b", "-m"}
 
+# RFC 7230 token (header names and methods).
+_TOKEN_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+
+
+def _has_control_chars(value):
+    return any((ord(char) < 32 and char != "\t") or ord(char) == 127 for char in value)
+
 
 def _is_http_url(value):
-    if not value or any(ch.isspace() for ch in value):
+    if not value or any(ch.isspace() for ch in value) or _has_control_chars(value):
         return False
     try:
         parsed = urlparse(value)
@@ -99,10 +107,14 @@ def _parse_header(value):
     name = name.strip()
     if not name:
         raise ParseError("header name cannot be empty")
+    if not _TOKEN_RE.match(name):
+        raise ParseError("invalid header name: %r" % name)
     return name, header_value.strip()
 
 
 def _set_header(headers, name, value):
+    if _has_control_chars(value):
+        raise ParseError("invalid control character in value for header %s" % name)
     # Keep one header per name, case-insensitively, while preserving the
     # spelling and insertion order of the most recent occurrence.
     for existing in tuple(headers):
@@ -152,12 +164,18 @@ def parse_curl(command):
             for rest in tokens[index + 1:]:
                 if not _is_http_url(rest):
                     raise ParseError("invalid URL: %r" % rest)
+                if url is not None and url != rest:
+                    raise ParseError("multiple URLs are not supported: %r" % rest)
                 url = rest
             break
 
         if not token.startswith("-") or token == "-":
             if not _is_http_url(token):
                 raise ParseError("invalid URL: %r" % token)
+            if url is not None and url != token:
+                # Unknown flags never swallow a URL-shaped token, so a second
+                # positional URL is ambiguous rather than an override.
+                raise ParseError("multiple URLs are not supported: %r" % token)
             url = token
             index += 1
             continue
@@ -174,6 +192,8 @@ def parse_curl(command):
             method = value.strip().upper()
             if not method:
                 raise ParseError("request method cannot be empty")
+            if not _TOKEN_RE.match(method):
+                raise ParseError("invalid request method: %r" % value)
         elif name in ("-H", "--header"):
             value, index = _next_value(tokens, index, inline, token)
             header_name, header_value = _parse_header(value)
