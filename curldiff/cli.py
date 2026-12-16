@@ -24,17 +24,25 @@ def _load_json_file(path):
 
 
 def _enable_windows_ansi():
-    """Turn on virtual-terminal processing for the Windows console."""
+    """Enable virtual-terminal processing for a Windows console.
+
+    Returns False only when stdout is a native console that could not be
+    switched to VT mode. A TTY that is not a native console (for example an
+    MSYS/mintty pty) already understands ANSI, so it returns True.
+    """
     try:
         import ctypes
 
         kernel32 = ctypes.windll.kernel32
         handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
         mode = ctypes.c_uint32()
-        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
-            kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return True
+        if mode.value & 0x0004:
+            return True
+        return bool(kernel32.SetConsoleMode(handle, mode.value | 0x0004))
     except Exception:
-        pass
+        return True
 
 
 def _use_color(args, stream=None):
@@ -42,17 +50,21 @@ def _use_color(args, stream=None):
     stream = sys.stdout if stream is None else stream
     if getattr(args, "no_color", False):
         return False
-    if getattr(args, "color", False):
-        return True
-    if os.environ.get("NO_COLOR"):
-        return False
     try:
         is_tty = bool(stream.isatty())
     except (AttributeError, ValueError):
+        is_tty = False
+    if getattr(args, "color", False):
+        if is_tty and sys.platform == "win32":
+            _enable_windows_ansi()
+        return True
+    if os.environ.get("NO_COLOR"):
         return False
-    if is_tty and sys.platform == "win32":
-        _enable_windows_ansi()
-    return is_tty
+    if not is_tty:
+        return False
+    if sys.platform == "win32":
+        return _enable_windows_ansi()
+    return True
 
 
 def _output_format(args):
