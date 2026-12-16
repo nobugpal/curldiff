@@ -709,3 +709,210 @@ OK
 ### R3.12 — Cleanup
 
 Temporary venv `%TEMP%\curldiff-venv`, fixture directory `%TEMP%\curldiff-r3`, extracted reviewed-SHA copy `%TEMP%\curldiff-old4351717`, and all loopback servers were terminated/removed after capture.
+
+## Round 4 — UX polish & professional visual feedback
+
+Captured on branch `feature/polish` using the installed `curldiff` console script from a fresh venv against a local stdlib HTTP fixture.
+
+- Pinned SHA: `1322a75f74fd4da56621357934236afc4b72b6ac` (code + tests + README; this document follows in the docs commit)
+- Python: `3.12.10`
+- Platform: `Windows-10-10.0.19045-SP0`
+- pip index: `https://pypi.tuna.tsinghua.edu.cn/simple`
+- Temp venv: `%TEMP%\curldiff-r4\venv` (removed after capture)
+- Fixture: stdlib `http.server.ThreadingHTTPServer` on `127.0.0.1:<free port>`; `/api/user` reads JSON from a state file rewritten between replays, `/api/html` returns HTML (non-JSON), `/api/slow` sleeps 2s. Script under `%TEMP%\curldiff-r4` (removed after capture).
+- Commands run with `PYTHONUTF8=1` so UTF-8 icons render; the cp1252/ascii fallback runs explicitly set `PYTHONUTF8=0 PYTHONIOENCODING=<enc>`.
+
+### R4.1 — Fresh venv install + version
+
+```sh
+python -m venv "$TEMP/curldiff-r4/venv"
+"$TEMP/curldiff-r4/venv/Scripts/python.exe" -m pip install -q .
+```
+
+Exit code: `0` (venv creation, pip install); `curldiff --version` → `curldiff 0.1.0` (exit `0`).
+
+### R4.2 — Real terminal runs (icons, summary panel, JSON purity, fallback, guidance, serve)
+
+```text
+$ curldiff --version
+curldiff 0.1.0
+[exit code: 0]
+$ curldiff replay -c "curl http://127.0.0.1:54099/api/user" --label demo
+✔ baseline saved  GET http://127.0.0.1:54099/api/user  (32 ms, 5 fields)
+[exit code: 0]
+
+$ curldiff replay -c "curl http://127.0.0.1:54099/api/user" --label demo --ignore timestamp
+✔ no differences  (39 ms, 5 fields compared · 1 ignored)
+[exit code: 0]
+
+$ curldiff replay -c "curl http://127.0.0.1:54099/api/user" --label demo
+⚠ 5 differences  (40 ms, 5 fields compared)
+  ! type_changed active: boolean -> string
+  ✚ added email: "grace@example.com"
+  ✖ removed roles: ["admin"]
+  ~ value_changed timestamp: "2026-01-01T00:00:00Z" -> "2026-01-02T00:00:00Z"
+  ~ value_changed user.name: "Ada" -> "Grace"
+  summary: 1 added · 1 removed · 2 value_changed · 1 type_changed · 0 ignored · 40 ms
+[exit code: 1]
+
+$ curldiff replay -c "curl http://127.0.0.1:54099/api/user" --label demo --json
+{
+  "status": 1,
+  "diff": [
+    {
+      "type": "type_changed",
+      "path": "active",
+      "from_type": "boolean",
+      "to_type": "string"
+    },
+    {
+      "type": "added",
+      "path": "email",
+      "value": "grace@example.com"
+    },
+    {
+      "type": "removed",
+      "path": "roles",
+      "value": [
+        "admin"
+      ]
+    },
+    {
+      "type": "value_changed",
+      "path": "timestamp",
+      "from": "2026-01-01T00:00:00Z",
+      "to": "2026-01-02T00:00:00Z"
+    },
+    {
+      "type": "value_changed",
+      "path": "user.name",
+      "from": "Ada",
+      "to": "Grace"
+    }
+  ]
+}
+[exit code: 1]
+
+$ set -o pipefail; curldiff replay -c "curl http://127.0.0.1:54099/api/user" --label demo --color | cat -v
+^[[33mM-bM-^ZM- ^[[0m 5 differences  (39 ms, 5 fields compared)^M
+  ^[[33m! type_changed active: boolean -> string^[[0m^M
+  ^[[32mM-bM-^\M-^Z added email: "grace@example.com"^[[0m^M
+  ^[[31mM-bM-^\M-^V removed roles: ["admin"]^[[0m^M
+  ^[[33m~ value_changed timestamp: "2026-01-01T00:00:00Z" -> "2026-01-02T00:00:00Z"^[[0m^M
+  ^[[33m~ value_changed user.name: "Ada" -> "Grace"^[[0m^M
+  summary: 1 added M-BM-7 1 removed M-BM-7 2 value_changed M-BM-7 1 type_changed M-BM-7 0 ignored M-BM-7 39 ms^M
+[exit code: 1]
+
+$ curldiff parse -c "curl -X POST 'http://localhost:3000/api/items' -H 'Content-Type: application/json' -H 'X-Token: abc' -d '{"name": "widget"}'" --format text
+✔ parsed POST http://localhost:3000/api/items  (2 headers, 18-byte body, 0 ms)
+[exit code: 0]
+
+$ PYTHONUTF8=0 PYTHONIOENCODING=cp1252 curldiff diff a.json b.json
+[!] 2 differences  (1 ms, 2 fields compared)
+
+  ~ value_changed café: "old" -> "new"
+
+  ~ value_changed value: 1 -> 2
+
+  summary: 0 added | 0 removed | 2 value_changed | 0 type_changed | 0 ignored | 1 ms
+
+[exit code: 1]
+
+$ PYTHONUTF8=0 PYTHONIOENCODING=ascii curldiff diff a.json b.json
+[!] 2 differences  (1 ms, 2 fields compared)
+
+  ~ value_changed caf\xe9: "old" -> "new"
+
+  ~ value_changed value: 1 -> 2
+
+  summary: 0 added | 0 removed | 2 value_changed | 0 type_changed | 0 ignored | 1 ms
+
+[exit code: 1]
+
+$ curldiff 
+curldiff 0.1.0 — replay a curl command and see exactly which JSON fields changed.
+
+No login. No cloud. Zero collection setup.
+
+Examples:
+  curldiff parse -c "curl 'http://localhost:3000/api/users/1'"
+  curldiff replay -c "curl 'http://localhost:3000/api/users/1'" --label users
+  curldiff serve
+  curldiff diff baseline.json current.json
+
+Run 'curldiff --help' for all commands and options.
+[exit code: 2]
+
+$ curldiff replay -c "curl http://127.0.0.1:54099/api/user" --bogus
+curldiff: error: unrecognized arguments: --bogus
+Try: curldiff replay -c "curl 'http://localhost:3000/api/users/1'" --label users
+Run 'curldiff --help' for all options.
+[exit code: 2]
+
+$ curldiff parse -c "curl -H 'NoColon' 'http://host/'"
+curldiff: header must look like 'Name: value': 'NoColon'
+Try: curldiff parse -c "curl 'http://localhost:3000/api/users/1'"
+[exit code: 2]
+
+$ curldiff diff missing-baseline.json current.json
+curldiff: cannot read missing-baseline.json: [Errno 2] No such file or directory: 'missing-baseline.json'
+Try: Check the file path, then run: curldiff diff baseline.json current.json
+[exit code: 2]
+
+$ curldiff serve --host 0.0.0.0
+curldiff: refusing to bind non-loopback host '0.0.0.0': the UI can replay arbitrary curls and write baselines, so it only listens on loopback
+Try: curldiff serve --host 127.0.0.1
+[exit code: 2]
+
+$ curldiff replay -c "curl http://127.0.0.1:54099/api/html" --label html
+curldiff: response is not valid JSON: Expecting value: line 1 column 1 (char 0) (curldiff diffs JSON responses only)
+Try: curldiff replay -c "curl 'http://localhost:3000/api/users/1'" --label users
+[exit code: 2]
+
+$ curldiff serve --host 127.0.0.1 --port 54123
+GET / -> 200 text/html; charset=utf-8
+dashboard markers: Paste a curl command and press Replay=yes, Replaying…=yes, aria-busy=yes, id="summary"=yes, count-added=yes, count-removed=yes, count-changed=yes, count-type_changed=yes, Ctrl+Enter=yes
+
+$ curl -s http://127.0.0.1:54123/api/replay -H 'Content-Type: application/json' -d '{"curl": "curl -X GET ...?serve=1"}'
+{"status": 0, "baseline_saved": true, "label": "get-http-127-0-0-1-54099-api-user-serve-1", "path": ".curldiff\\baselines\\get-http-127-0-0-1-54099-api-user-serve-1.json"}
+[http 200]
+$ curl -s http://127.0.0.1:54123/api/replay -H 'Content-Type: application/json' -d '{"curl": "curl -X GET ...?serve=1"}'
+{"status": 1, "diff": [{"type": "type_changed", "path": "active", "from_type": "boolean", "to_type": "string"}, {"type": "added", "path": "email", "value": "grace@example.com"}, {"type": "removed", "path": "roles", "value": ["admin"]}, {"type": "value_changed", "path": "timestamp", "from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"}, {"type": "value_changed", "path": "user.name", "from": "Ada", "to": "Grace"}]}
+[http 200]
+
+$ curl -s http://127.0.0.1:54123/api/replay -H 'Host: evil.example' -H 'Content-Type: application/json' -d '{...}'
+{"status": 2, "error": "forbidden host: curldiff serve only accepts loopback Host headers", "hint": "curldiff serve --host 127.0.0.1 --port 8765"}
+[http 403]
+
+$ curl -s http://127.0.0.1:54123/api/replay -H 'Content-Type: text/plain' -d '{...}'
+{"status": 2, "error": "Content-Type must be application/json", "hint": "curl -X POST http://127.0.0.1:8765/api/replay -H 'Content-Type: application/json' -d '{\"curl\": \"curl http://localhost:3000/api/users/1\"}'"}
+[http 415]
+
+$ curl -s http://127.0.0.1:54123/api/replay -H 'Origin: http://evil.example' -H 'Content-Type: application/json' -d '{...}'
+{"status": 2, "error": "forbidden origin: cross-origin requests are rejected to protect local baselines", "hint": "Open http://127.0.0.1:54123/ directly instead of calling the API cross-origin"}
+[http 403]
+```
+
+### R4.3 — Full unit suite
+
+Command:
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+Exit code: `0`
+
+```text
+...
+----------------------------------------------------------------------
+Ran 79 tests in 35.523s
+
+OK
+```
+
+(36 pre-existing tests + 16 in `tests/test_polish.py` + 13 in `tests/test_review_fixes.py` + 14 in `tests/test_ux_polish.py`.)
+
+### R4.4 — Cleanup
+
+Temporary venv and fixture state under `%TEMP%\curldiff-r4`, plus all loopback servers, were terminated/removed after capture.
