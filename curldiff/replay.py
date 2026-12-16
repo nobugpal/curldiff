@@ -2,7 +2,9 @@
 
 import http.client
 import json
+import math
 import re
+import socket
 import urllib.error
 import urllib.request
 import zlib
@@ -105,7 +107,7 @@ def _fetch_json(request_spec, timeout):
     except urllib.error.HTTPError as exc:
         # An HTTP error can still carry a JSON body worth diffing.
         response = exc
-    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
+    except (urllib.error.URLError, OSError, ValueError, OverflowError, http.client.HTTPException) as exc:
         reason = getattr(exc, "reason", exc)
         raise CurldiffError("request failed: %s" % reason) from exc
 
@@ -166,6 +168,30 @@ def _load_baseline(path):
     return payload["body"]
 
 
+def _validate_timeout(timeout):
+    """Return a positive finite timeout that the platform socket can accept."""
+    try:
+        timeout = float(timeout)
+    except (TypeError, ValueError) as exc:
+        raise CurldiffError("timeout must be a number") from exc
+    if not math.isfinite(timeout):
+        raise CurldiffError("timeout must be a finite number")
+    if timeout <= 0:
+        raise CurldiffError("timeout must be greater than zero")
+    try:
+        probe = socket.socket()
+    except OSError:
+        # Cannot probe; a too-large value is caught around the request below.
+        return timeout
+    try:
+        probe.settimeout(timeout)
+    except (OverflowError, ValueError, OSError) as exc:
+        raise CurldiffError("timeout is too large for this platform: %s" % timeout) from exc
+    finally:
+        probe.close()
+    return timeout
+
+
 def replay_request(curl_command, label=None, ignore=None, save=False, timeout=DEFAULT_TIMEOUT, baseline_dir=None):
     """Execute ``curl_command`` and save or diff against its baseline.
 
@@ -173,13 +199,7 @@ def replay_request(curl_command, label=None, ignore=None, save=False, timeout=DE
     written, or ``{"status": 0|1, "diff": [...]}`` when comparing.
     """
     request_spec = parse_curl(curl_command)
-
-    try:
-        timeout = float(timeout)
-    except (TypeError, ValueError) as exc:
-        raise CurldiffError("timeout must be a number") from exc
-    if timeout <= 0:
-        raise CurldiffError("timeout must be greater than zero")
+    timeout = _validate_timeout(timeout)
 
     if label is None:
         label = default_label(request_spec["method"], request_spec["url"])
