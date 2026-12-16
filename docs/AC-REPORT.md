@@ -254,6 +254,7 @@ OK
 
 Captured on branch `feature/polish` using the installed `curldiff` console script from a fresh venv.
 
+- Pinned SHA: `4351717aa9ed203ce300a766e216bd6d5bb1c87d`
 - Python: `3.12.10`
 - Platform: `Windows-10-10.0.19045-SP0`
 - pip index: `https://pypi.tuna.tsinghua.edu.cn/simple` (pip's configured index on this machine)
@@ -359,10 +360,10 @@ value_changed user.name: "Ada" -> "Grace"
 [exit code: 1]
 ```
 
-Colored terminal output (`--color`, ANSI escapes shown with `cat -v`):
+Colored terminal output (`--color`, ANSI escapes shown with `cat -v`; the exit status is captured from `curldiff` via `${PIPESTATUS[0]}` so the pipeline does not mask exit `1`):
 
 ```text
-$ curldiff replay -c "curl http://127.0.0.1:49973/api/user" --label demo --color | cat -v
+$ curldiff replay -c "curl http://127.0.0.1:49973/api/user" --label demo --color | cat -v; echo "[exit code: ${PIPESTATUS[0]}]"
 ^[[33mtype_changed active: boolean -> string^[[0m
 ^[[32madded email: "grace@example.com"^[[0m
 ^[[31mremoved roles: ["admin"]^[[0m
@@ -473,3 +474,238 @@ OK
 ```
 
 (36 pre-existing tests + 16 new tests in `tests/test_polish.py`.)
+
+## Round 3 — fix round 2 (codex review findings)
+
+Captured on branch `feature/polish` using the installed `curldiff` console script from a fresh venv.
+
+- Pinned SHA: `b5f5fa6d0815bafc6dd225a8771186c737bfda4f` (code + tests; docs follow in the next commit)
+- Python: `3.12.10`
+- Platform: `Windows-10-10.0.19045-SP0`
+- pip index: `https://pypi.tuna.tsinghua.edu.cn/simple`
+- Temp venv: `%TEMP%\curldiff-venv` (removed after capture)
+- Fixture: stdlib `http.server.ThreadingHTTPServer` on `127.0.0.1:<free port>` (state file rewritten between replays; `/api/html` non-JSON, `/api/slow` sleeps 2s). Scripts/state under `%TEMP%\curldiff-r3` (removed after capture).
+
+### R3.1 — Regression tests fail on the reviewed SHA
+
+Verified against a `git archive 4351717aa9ed203ce300a766e216bd6d5bb1c87d` copy (new `tests/` overlaid) on the same Python:
+
+```text
+$ python -m unittest tests.test_review_fixes.TimeoutValidationTests \
+    tests.test_review_fixes.EscapeInjectionTests \
+    tests.test_review_fixes.CurlValidationTests \
+    tests.test_review_fixes.UnknownOptionUrlTests \
+    tests.test_review_fixes.ColorSetupTests
+...
+Ran 10 tests in 3.526s
+FAILED (failures=17)
+
+failures by test (subtests counted):
+      1 FAIL: test_auto_color_disabled_when_windows_vt_setup_fails
+      3 FAIL: test_control_characters_in_keys_are_escaped_in_text_output
+      1 FAIL: test_forced_color_runs_windows_vt_setup_on_a_tty
+      3 FAIL: test_invalid_header_names_are_rejected
+      3 FAIL: test_invalid_methods_are_rejected
+      4 FAIL: test_non_finite_and_huge_timeouts_exit_two
+      1 FAIL: test_second_positional_url_is_rejected_and_url_option_still_overrides
+      1 FAIL: test_url_shaped_unknown_option_value_does_not_replace_target
+```
+
+The same classes pass at the pinned SHA (see R3.10).
+
+### R3.2 — Fresh venv install + version
+
+```sh
+rm -rf "$TEMP/curldiff-venv"
+python -m venv "$TEMP/curldiff-venv"
+"$TEMP/curldiff-venv/Scripts/python.exe" -m pip install -q .
+export PATH="$TEMP/curldiff-venv/Scripts:$PATH"
+```
+
+```text
+$ command -v curldiff
+\Users\admin\AppData\Local\Temp/curldiff-venv/Scripts/curldiff
+[exit code: 0]
+
+$ curldiff --version
+curldiff 0.1.0
+[exit code: 0]
+```
+
+### R3.3 — Replay + structured diff
+
+Baseline (`{"user": {"id": 7, "name": "Ada"}, "timestamp": "2026-01-01T00:00:00Z", "active": true, "roles": ["admin"]}`), then changed payload (`name: Grace`, `active: "yes"`, added `email`, removed `roles`, bumped `timestamp`):
+
+```text
+$ curldiff replay -c "curl http://127.0.0.1:60637/api/user" --label demo
+baseline saved
+[exit code: 0]
+
+$ curldiff replay -c "curl http://127.0.0.1:60637/api/user" --label demo
+type_changed active: boolean -> string
+added email: "grace@example.com"
+removed roles: ["admin"]
+value_changed timestamp: "2026-01-01T00:00:00Z" -> "2026-01-02T00:00:00Z"
+value_changed user.name: "Ada" -> "Grace"
+[exit code: 1]
+
+$ curldiff replay -c "curl http://127.0.0.1:60637/api/user" --label demo --json
+{
+  "status": 1,
+  "diff": [
+    {"type": "type_changed", "path": "active", "from_type": "boolean", "to_type": "string"},
+    {"type": "added", "path": "email", "value": "grace@example.com"},
+    {"type": "removed", "path": "roles", "value": ["admin"]},
+    {"type": "value_changed", "path": "timestamp", "from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"},
+    {"type": "value_changed", "path": "user.name", "from": "Ada", "to": "Grace"}
+  ]
+}
+[exit code: 1]
+```
+
+### R3.4 — Color pipeline with `set -o pipefail`
+
+```text
+$ set -o pipefail
+$ curldiff replay -c "curl http://127.0.0.1:60637/api/user" --label demo --color | cat -v
+^[[33mtype_changed active: boolean -> string^[[0m
+^[[32madded email: "grace@example.com"^[[0m
+^[[31mremoved roles: ["admin"]^[[0m
+^[[33mvalue_changed timestamp: "2026-01-01T00:00:00Z" -> "2026-01-02T00:00:00Z"^[[0m
+^[[33mvalue_changed user.name: "Ada" -> "Grace"^[[0m
+[exit code: 1]
+```
+
+### R3.5 — P1: timeout validation
+
+```text
+$ curldiff replay -c 'curl http://127.0.0.1:1/' --timeout=inf
+curldiff: timeout must be a finite number
+[exit code: 2]
+
+$ curldiff replay -c 'curl http://127.0.0.1:1/' --timeout=nan
+curldiff: timeout must be a finite number
+[exit code: 2]
+
+$ curldiff replay -c 'curl http://127.0.0.1:1/' --timeout=0
+curldiff: timeout must be greater than zero
+[exit code: 2]
+
+$ curldiff replay -c 'curl http://127.0.0.1:1/' --timeout=-1
+curldiff: timeout must be greater than zero
+[exit code: 2]
+
+$ curldiff replay -c 'curl http://127.0.0.1:1/' --timeout=1e20
+curldiff: timeout is too large for this platform: 1e+20
+[exit code: 2]
+
+$ curldiff replay -c 'curl http://127.0.0.1:1/' --timeout=1e100
+curldiff: timeout is too large for this platform: 1e+100
+[exit code: 2]
+```
+
+### R3.6 — P2a: terminal escape injection in JSON keys
+
+Files contain keys `"key\u001b[31m"` and `"line\nbreak"`.
+
+```text
+$ NO_COLOR=1 curldiff diff before.json after.json --no-color
+value_changed key\x1b[31m: 1 -> 2
+value_changed line\nbreak: "old\u001b[0m" -> "new"
+[exit code: 1]
+
+$ set -o pipefail
+$ NO_COLOR=1 curldiff diff before.json after.json --no-color | cat -v
+value_changed key\x1b[31m: 1 -> 2^M
+value_changed line\nbreak: "old\u001b[0m" -> "new"^M
+[exit code: 1]
+```
+
+No raw ESC byte appears in the text output (`cat -v` shows the literal `\x1b` / `\u001b` escapes, not `^[`); `--json` still parses back to the original key paths.
+
+### R3.7 — P2b: header name / method validation
+
+```text
+$ curldiff parse -c "curl -H 'Bad Name: value' 'http://host/api/x'"
+curldiff: invalid header name: 'Bad Name'
+[exit code: 2]
+
+$ curldiff parse -c "curl -H ': value' 'http://host/api/x'"
+curldiff: header name cannot be empty
+[exit code: 2]
+
+$ curldiff parse -c "curl -X 'BAD METHOD' 'http://host/api/x'"
+curldiff: invalid request method: 'BAD METHOD'
+[exit code: 2]
+
+$ curldiff parse -c "curl -X 'GET\tPOST' 'http://host/api/x'"
+curldiff: invalid request method: 'GET\tPOST'
+[exit code: 2]
+```
+
+### R3.8 — P2c: URL-shaped unknown option value
+
+```text
+$ curldiff parse -c "curl http://host/ok --unknown https://example.test/value"
+curldiff: multiple URLs are not supported: 'https://example.test/value'
+[exit code: 2]
+```
+
+`curl http://host/one --url http://host/two` still parses with `url == "http://host/two"` (explicit `--url` override; covered by `tests.test_review_fixes.UnknownOptionUrlTests`).
+
+### R3.9 — Local `serve` UI
+
+```text
+$ curldiff serve --host 127.0.0.1 --port 60912
+curldiff serve listening on http://127.0.0.1:60912
+
+$ curl -s -o page.html -w '%{http_code} %{content_type}\n' http://127.0.0.1:60912/
+200 text/html; charset=utf-8
+
+$ curl -s http://127.0.0.1:60912/api/replay \
+    -H 'Content-Type: application/json' \
+    -d '{"curl":"curl http://127.0.0.1:60913/api/user"}'
+{"status": 0, "baseline_saved": true, "label": "get-http-127-0-0-1-60913-api-user", "path": ".curldiff\\baselines\\get-http-127-0-0-1-60913-api-user.json"}
+
+# fixture payload changed from {"service": "curldiff", "count": 1} to count: 2
+$ curl -s http://127.0.0.1:60912/api/replay \
+    -H 'Content-Type: application/json' \
+    -d '{"curl":"curl http://127.0.0.1:60913/api/user"}'
+{"status": 1, "diff": [{"type": "value_changed", "path": "count", "from": 1, "to": 2}]}
+```
+
+### R3.10 — Friendly non-JSON / timeout still exit 2
+
+```text
+$ curldiff replay -c "curl http://127.0.0.1:60637/api/html" --label html
+curldiff: response is not valid JSON: Expecting value: line 1 column 1 (char 0)
+[exit code: 2]
+
+$ curldiff replay -c "curl http://127.0.0.1:60637/api/slow" --label slow --timeout=0.5
+curldiff: request failed: timed out
+[exit code: 2]
+```
+
+### R3.11 — Full unit suite
+
+Command:
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+Exit code: `0`
+
+```text
+...
+----------------------------------------------------------------------
+Ran 65 tests in 44.237s
+
+OK
+```
+
+(36 pre-existing tests + 16 in `tests/test_polish.py` + 13 in `tests/test_review_fixes.py`.)
+
+### R3.12 — Cleanup
+
+Temporary venv `%TEMP%\curldiff-venv`, fixture directory `%TEMP%\curldiff-r3`, extracted reviewed-SHA copy `%TEMP%\curldiff-old4351717`, and all loopback servers were terminated/removed after capture.

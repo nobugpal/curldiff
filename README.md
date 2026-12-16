@@ -70,9 +70,10 @@ curldiff replay -c "curl 'http://localhost:3000/api/users/1'" --save
 [33mvalue_changed user.name: "Ada" -> "Grace"[0m
 ```
 
-- Colors turn on automatically when stdout is a TTY.
-- `--color` forces ANSI colors (handy for demos/CI logs); `--no-color` or `NO_COLOR=1` disables them.
-- Piped output is plain text; JSON output is never colored.
+- Colors turn on automatically when stdout is a TTY (and the Windows console supports VT / can be switched to it).
+- `--color` forces ANSI colors and overrides a non-empty `NO_COLOR` (handy for demos/CI logs); `--no-color` or a non-empty `NO_COLOR` disables them. `--color` and `--no-color` are mutually exclusive.
+- Piped output is plain by default; `--color` is the only way to force ANSI into a pipe. JSON output is never colored.
+- Control and non-printable characters in paths are escaped (`\x1b`, `\n`, …) in text output, so JSON keys cannot inject terminal escapes; `--json` output remains valid JSON.
 - Entries are sorted by `path`, so output is deterministic.
 
 ## For AI Agents
@@ -85,11 +86,11 @@ curldiff replay -c "curl 'http://localhost:3000/api/users/1'" --save
 | --- | --- | --- | --- |
 | `0` | Baseline saved, or no differences | `baseline saved` / `no differences` / JSON | — |
 | `1` | Structural differences found | text diff or JSON | — |
-| `2` | Usage, curl parse, network/timeout, non-JSON, or file error | — | one line: `curldiff: <message>` |
+| `2` | Usage, curl parse, network/timeout, non-JSON, or file error | — | runtime error: one line `curldiff: <message>`; usage error: argparse `usage:` block plus `curldiff: <command>: error: ...` |
 
 ### `--json` output shapes
 
-Every command accepts `--json` (`replay`/`diff` also accept `--format json`).
+`parse`, `replay`, and `diff` accept `--json` (`replay`/`diff` also accept `--format json`). `serve` is a UI/server command and does not take `--json`.
 
 `curldiff replay -c '<curl>' --label demo --json` — baseline saved on first run:
 
@@ -165,7 +166,9 @@ Use `--ignore timestamp,request_id` to drop dynamic fields before diffing; use `
 
 Parses `curl` into `{method, url, headers, body}` as JSON (always JSON; `--json` is accepted for symmetry).
 
-Supported options: `-X/--request`, repeatable `-H/--header "Name: value"`, `-d/--data/--data-raw/--data-binary`, `-G/--get`, `--compressed`, `-u/--user user:pass` (becomes `Authorization: Basic ...`), `-A/--user-agent`, `-e/--referer`, `-b/--cookie` (becomes a `Cookie` header, repeated values joined with `; `), `--url`, and a bare URL. `-L/--location`, `-k/--insecure`, `-s/--silent`, `-m/--max-time`, `--connect-timeout`, and other common curl flags are accepted without crashing; unknown options that take a value are skipped rather than breaking parsing. Single and double quotes are handled.
+Supported options: `-X/--request`, repeatable `-H/--header "Name: value"`, `-d/--data/--data-raw/--data-binary`, `-G/--get`, `--compressed`, `-u/--user user:pass` (becomes `Authorization: Basic ...`), `-A/--user-agent`, `-e/--referer`, `-b/--cookie` (becomes a `Cookie` header, repeated values joined with `; `), `--url`, and a bare URL. Header names and methods must be valid HTTP tokens, and header values cannot contain control characters (exit `2` otherwise). `-L/--location`, `-k/--insecure`, `-s/--silent`, `-m/--max-time`, `--connect-timeout`, and other common curl flags are accepted without crashing; unknown options that take a value are skipped rather than breaking parsing.
+
+Unknown-option heuristic limit: an unknown flag followed by a non-URL token is assumed to take that token as its value; a URL-shaped token is never swallowed by an unknown flag. Because curldiff replays a single request, a second positional URL (for example `curl http://host/ok --unknown https://example.test/value`) is rejected as ambiguous with exit `2` instead of silently replacing the first target. Use `--url` to select the target explicitly when the pasted command contains more than one URL.
 
 The method defaults to `GET`, or `POST` when data is present without `-X`. Repeated data options are joined with `&` in order, as curl does. With `-G/--get`, data moves into the URL query string (also joined with `&`, appending to any existing query), the body is empty, and the method is `GET` unless `-X` overrides it. `body` is `""` when no data was supplied. Redirects are followed by default (standard `urllib` behavior).
 
@@ -176,10 +179,10 @@ Executes the request and stores baselines in `.curldiff/baselines/<label>.json` 
 - No baseline yet: saves the response and prints `baseline saved` (exit `0`).
 - Baseline exists: prints the structural diff (exit `0` if identical, `1` if different).
 - `--save`: overwrites the baseline with the current response (exit `0`).
-- `--timeout S`: request timeout in seconds (default `30`).
+- `--timeout S`: request timeout in seconds (default `30`); must be finite, positive, and within the platform's socket limit.
 - `--format json` / `--json`: prints `{"status": 0|1, "diff": [...]}` (or `{"status": 0, "baseline_saved": true, "label": ..., "path": ...}`).
 - Text output is colored on a TTY; `--color` forces colors, `--no-color` or `NO_COLOR=1` disables them.
-- Parse, network, timeout, non-JSON response, or invalid-argument errors print one line `curldiff: ...` to stderr and exit `2`.
+- Runtime errors (curl parse, network, timeout, non-JSON response, invalid values) print one line `curldiff: ...` to stderr and exit `2`. Argparse usage errors print its `usage:` block plus `curldiff: error: ...` and also exit `2`.
 - Response bodies are capped at 10 MiB raw and 10 MiB decompressed; larger responses exit `2`.
 
 Baseline files contain the parsed response under `body` and request metadata (`label`, `method`, `url`, `saved_at`, `http_status`, `content_type`) under `meta`.
