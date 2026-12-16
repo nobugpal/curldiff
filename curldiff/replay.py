@@ -243,9 +243,10 @@ def replay_request_detailed(
     """Like :func:`replay_request`, but also return human-readable stats.
 
     Returns ``(result, stats)`` where ``stats`` has ``method``, ``url``,
-    ``fields_compared`` (distinct leaf paths in scope across the filtered
+    ``fields_compared`` (distinct leaf locations across the filtered
     comparison trees, or leaf values when saving a baseline) and ``ignored``
-    (unique field paths removed by ``--ignore`` across both sides).
+    (unique removed field locations across both sides). Locations are keyed by
+    their path segment tuples so colliding dotted display paths stay distinct.
 
     ``include_stats=False`` skips all counter work, so machine-output paths
     never fail on calculations they do not print.

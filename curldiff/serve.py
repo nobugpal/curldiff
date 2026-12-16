@@ -326,7 +326,8 @@ def _base_url(server):
 
 
 def _serve_command(host="127.0.0.1", port=8765):
-    return "curldiff serve --host %s --port %d" % (_display_host(host), port)
+    # --host takes a bare host, unlike URLs which bracket IPv6 literals.
+    return "curldiff serve --host %s --port %d" % (host, port)
 
 
 def _serve_hint(server):

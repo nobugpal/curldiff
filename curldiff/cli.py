@@ -83,7 +83,7 @@ def _load_json_file(path):
     try:
         with open(path, "r", encoding="utf-8-sig") as handle:
             text = handle.read()
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise CurldiffError(
             "cannot read %s: %s" % (path, exc),
             "curldiff diff baseline.json current.json",

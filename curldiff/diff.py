@@ -189,26 +189,33 @@ def apply_ignores(value, ignore):
 
 
 def ignored_paths(value, ignore):
-    """Return the set of paths that ``apply_ignores`` removes from ``value``."""
+    """Return the set of ignored path segment tuples removed from ``value``.
+
+    Ignore items are matched against the dotted display path, but the returned
+    identity is the tuple of object keys / array indexes, so distinct locations
+    whose display paths collide (a literal ``"a.b"`` key and nested ``a.b``)
+    remain distinct.
+    """
     final_keys, exact_paths = _ignore_sets(ignore)
     found = set()
     if not final_keys and not exact_paths:
         return found
 
-    stack = [(value, "")]
+    stack = [(value, "", ())]
     while stack:
-        node, path = stack.pop()
+        node, path, key_path = stack.pop()
         if isinstance(node, dict):
             for key, child in node.items():
                 key_text = str(key)
                 child_path = _join_key(path, key_text)
+                child_key = key_path + (key_text,)
                 if key_text in final_keys or child_path in exact_paths:
-                    found.add(child_path)
+                    found.add(child_key)
                 else:
-                    stack.append((child, child_path))
+                    stack.append((child, child_path, child_key))
         elif isinstance(node, list):
             for index, child in enumerate(node):
-                stack.append((child, _join_index(path, index)))
+                stack.append((child, _join_index(path, index), key_path + (index,)))
     return found
 
 
@@ -223,17 +230,21 @@ def count_ignored_fields_both(before, after, ignore):
 
 
 def leaf_paths(value):
-    """Return the set of leaf paths (scalars) in a parsed JSON value."""
+    """Return the set of leaf path segment tuples (scalars) in a JSON value.
+
+    Each segment is an object key string or an array index, so paths that share
+    a dotted display representation (``"a.b"`` vs ``a`` -> ``b``) stay distinct.
+    """
     paths = set()
-    stack = [(value, "")]
+    stack = [(value, ())]
     while stack:
         node, path = stack.pop()
         if isinstance(node, dict):
             for key, child in node.items():
-                stack.append((child, _join_key(path, str(key))))
+                stack.append((child, path + (str(key),)))
         elif isinstance(node, list):
             for index, child in enumerate(node):
-                stack.append((child, _join_index(path, index)))
+                stack.append((child, path + (index,)))
         else:
             paths.add(path)
     return paths
@@ -245,11 +256,12 @@ def count_fields(value):
 
 
 def count_compared_fields(before, after):
-    """Count distinct leaf paths present on either side of the comparison.
+    """Count distinct leaf locations present on either side of the comparison.
 
     Counters are computed from the after-ignore trees, so ignored fields do not
-    inflate ``fields compared``.  A path present on both sides (including a
-    value change) counts once.
+    inflate ``fields compared``.  A location present on both sides (including
+    a value change) counts once.  Locations are identified by their path
+    segment tuples, not their dotted display paths.
     """
     return len(leaf_paths(before) | leaf_paths(after))
 

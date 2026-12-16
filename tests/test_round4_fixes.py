@@ -338,7 +338,7 @@ class DynamicServeHintTests(unittest.TestCase):
         self.assertEqual(serve._display_host("::1"), "[::1]")
         self.assertEqual(
             serve._serve_command("::1", 54123),
-            "curldiff serve --host [::1] --port 54123",
+            "curldiff serve --host ::1 --port 54123",
         )
         fake = type("FakeServer", (), {"server_address": ("::1", 54123)})()
         self.assertIn("http://[::1]:54123/api/replay", serve._api_hint(fake))
