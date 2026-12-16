@@ -1,0 +1,164 @@
+"""Replay a curl request and compare its JSON response to a saved baseline."""
+
+import gzip
+import http.client
+import json
+import re
+import urllib.error
+import urllib.request
+import zlib
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .curl_parse import parse_curl
+from .diff import apply_ignores, structural_diff
+from .errors import CurldiffError
+
+DEFAULT_TIMEOUT = 30.0
+_LABEL_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_CHARSET_RE = re.compile(r"charset=([A-Za-z0-9._-]+)", re.IGNORECASE)
+
+
+def default_label(method, url):
+    """Build a filename-safe label from ``METHOD url``."""
+    slug = re.sub(r"[^a-z0-9]+", "-", ("%s %s" % (method, url)).lower()).strip("-")
+    return slug or "baseline"
+
+
+def _validate_label(label):
+    if not isinstance(label, str) or not _LABEL_RE.match(label) or label in (".", ".."):
+        raise CurldiffError("invalid label %r; use letters, digits, '.', '_' or '-'" % (label,))
+
+
+def _decode_body(raw, headers):
+    encoding = (headers.get("Content-Encoding") or "").strip().lower()
+    try:
+        if encoding in ("gzip", "x-gzip"):
+            raw = gzip.decompress(raw)
+        elif encoding == "deflate":
+            try:
+                raw = zlib.decompress(raw)
+            except zlib.error:
+                raw = zlib.decompress(raw, -zlib.MAX_WBITS)
+        elif encoding and encoding != "identity":
+            raise CurldiffError("unsupported Content-Encoding: %s" % encoding)
+    except (OSError, zlib.error) as exc:
+        raise CurldiffError("cannot decompress response: %s" % exc) from exc
+
+    charset = None
+    match = _CHARSET_RE.search(headers.get("Content-Type") or "")
+    if match:
+        charset = match.group(1)
+    try:
+        return raw.decode(charset or "utf-8-sig")
+    except (LookupError, UnicodeDecodeError) as exc:
+        raise CurldiffError("response body is not valid %s: %s" % (charset or "UTF-8", exc)) from exc
+
+
+def _fetch_json(request_spec, timeout):
+    body = request_spec["body"]
+    data = body.encode("utf-8") if body != "" else None
+    request = urllib.request.Request(
+        request_spec["url"],
+        data=data,
+        headers=request_spec["headers"],
+        method=request_spec["method"],
+    )
+    try:
+        response = urllib.request.urlopen(request, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        # An HTTP error can still carry a JSON body worth diffing.
+        response = exc
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise CurldiffError("request failed: %s" % reason) from exc
+
+    try:
+        raw = response.read()
+        status = getattr(response, "status", None)
+        if status is None:
+            status = response.getcode()
+        headers = response.headers or {}
+        content_type = headers.get("Content-Type", "")
+        text = _decode_body(raw, headers)
+    except CurldiffError:
+        raise
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise CurldiffError("request failed: %s" % exc) from exc
+    finally:
+        response.close()
+
+    try:
+        parsed = json.loads(text)
+    except ValueError as exc:
+        raise CurldiffError("response is not valid JSON: %s" % exc) from exc
+    return {"status": status, "content_type": content_type, "body": parsed}
+
+
+def _save_baseline(path, label, request_spec, fetched):
+    payload = {
+        "meta": {
+            "label": label,
+            "method": request_spec["method"],
+            "url": request_spec["url"],
+            "saved_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "http_status": fetched["status"],
+            "content_type": fetched["content_type"],
+        },
+        "body": fetched["body"],
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise CurldiffError("cannot save baseline %s: %s" % (path, exc)) from exc
+
+
+def _load_baseline(path):
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise CurldiffError("cannot read baseline %s: %s" % (path, exc)) from exc
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
+        raise CurldiffError("baseline %s is not valid JSON: %s" % (path, exc)) from exc
+    if not isinstance(payload, dict) or "body" not in payload:
+        raise CurldiffError("baseline %s is missing its 'body' field" % path)
+    return payload["body"]
+
+
+def replay_request(curl_command, label=None, ignore=None, save=False, timeout=DEFAULT_TIMEOUT, baseline_dir=None):
+    """Execute ``curl_command`` and save or diff against its baseline.
+
+    Returns ``{"status": 0, "baseline_saved": True, ...}`` when a baseline is
+    written, or ``{"status": 0|1, "diff": [...]}`` when comparing.
+    """
+    request_spec = parse_curl(curl_command)
+
+    try:
+        timeout = float(timeout)
+    except (TypeError, ValueError) as exc:
+        raise CurldiffError("timeout must be a number") from exc
+    if timeout <= 0:
+        raise CurldiffError("timeout must be greater than zero")
+
+    if label is None:
+        label = default_label(request_spec["method"], request_spec["url"])
+    else:
+        _validate_label(label)
+
+    directory = Path(baseline_dir) if baseline_dir is not None else Path(".curldiff") / "baselines"
+    path = directory / ("%s.json" % label)
+
+    fetched = _fetch_json(request_spec, timeout)
+
+    if save or not path.exists():
+        _save_baseline(path, label, request_spec, fetched)
+        return {"status": 0, "baseline_saved": True, "label": label, "path": str(path)}
+
+    baseline_body = _load_baseline(path)
+    before = apply_ignores(baseline_body, ignore)
+    after = apply_ignores(fetched["body"], ignore)
+    entries = structural_diff(before, after)
+    return {"status": 1 if entries else 0, "diff": entries}
