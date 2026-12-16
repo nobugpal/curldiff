@@ -70,9 +70,9 @@ $ echo $?
 
 Parses `curl` into `{method, url, headers, body}` as JSON.
 
-Supported options: `-X/--request`, repeatable `-H/--header "Name: value"`, `-d/--data/--data-raw/--data-binary`, `--compressed`, `-u/--user user:pass` (becomes `Authorization: Basic ...`), `--url`, and a bare URL. Single and double quotes are handled. Unknown options that take a value have the value skipped rather than crashing.
+Supported options: `-X/--request`, repeatable `-H/--header "Name: value"`, `-d/--data/--data-raw/--data-binary`, `-G/--get`, `--compressed`, `-u/--user user:pass` (becomes `Authorization: Basic ...`), `--url`, and a bare URL. Single and double quotes are handled. Unknown options that take a value have the value skipped rather than crashing.
 
-The method defaults to `GET`, or `POST` when a body is present without `-X`. `body` is `""` when no data was supplied.
+The method defaults to `GET`, or `POST` when data is present without `-X`. Repeated data options are joined with `&` in order, as curl does. With `-G/--get`, data moves into the URL query string (also joined with `&`, appending to any existing query), the body is empty, and the method is `GET` unless `-X` overrides it. `body` is `""` when no data was supplied.
 
 ### `curldiff replay -c '<curl>' [--label L] [--ignore f1,f2] [--save] [--timeout S] [--format text|json]`
 
@@ -84,6 +84,7 @@ Executes the request and stores baselines in `.curldiff/baselines/<label>.json` 
 - `--timeout S`: request timeout in seconds (default `30`).
 - `--format json`: prints `{"status": 0|1, "diff": [...]}` (or `{"status": 0, "baseline_saved": true, "label": ..., "path": ...}`).
 - Parse, network, timeout, non-JSON response, or invalid-argument errors exit `2`.
+- Response bodies are capped at 10 MiB raw and 10 MiB decompressed; larger responses exit `2`.
 
 Baseline files contain the parsed response under `body` and request metadata (`label`, `method`, `url`, `saved_at`, `http_status`, `content_type`) under `meta`.
 
@@ -93,7 +94,7 @@ Structurally diffs two parsed JSON files. Exit `0` when equal after ignores, `1`
 
 ### `curldiff serve [--host 127.0.0.1] [--port 8765]`
 
-Starts a loopback-only single-page UI: paste a curl command, click **Replay**, and inspect a side-by-side panel (green = added, red = removed, yellow = changed). Non-loopback hosts are refused.
+Starts a loopback-only single-page UI: paste a curl command, click **Replay**, and inspect a side-by-side panel (green = added, red = removed, yellow = changed). Non-loopback hosts are refused. Requests to `/api/replay` must use `Content-Type: application/json` (otherwise `415`), must have no `Origin` or a same-origin loopback `Origin` (otherwise `403`), and must carry a loopback `Host` header (otherwise `403`).
 
 - `GET /` returns the HTML page.
 - `POST /api/replay` accepts JSON `{"curl": "...", "ignore": "...", "save": false}` and returns JSON with a numeric `status` (the exit code) plus either `diff`, `baseline_saved`, or `error`:
