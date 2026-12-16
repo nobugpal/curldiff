@@ -136,7 +136,7 @@ class FriendlyErrorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         lines = result.stderr.strip().splitlines()
         self.assertEqual(len(lines), 2, result.stderr)
-        self.assertTrue(lines[0].startswith("curldiff: "), result.stderr)
+        self.assertTrue(lines[0].startswith("✖ curldiff: "), result.stderr)
         self.assertTrue(lines[1].startswith("Try: "), result.stderr)
         self.assertIn("not valid JSON", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
@@ -153,7 +153,7 @@ class FriendlyErrorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         lines = result.stderr.strip().splitlines()
         self.assertEqual(len(lines), 2, result.stderr)
-        self.assertTrue(lines[0].startswith("curldiff: "), result.stderr)
+        self.assertTrue(lines[0].startswith("✖ curldiff: "), result.stderr)
         self.assertTrue(lines[1].startswith("Try: "), result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
@@ -167,7 +167,7 @@ class FriendlyErrorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         lines = result.stderr.strip().splitlines()
         self.assertEqual(len(lines), 2, result.stderr)
-        self.assertTrue(lines[0].startswith("curldiff: "), result.stderr)
+        self.assertTrue(lines[0].startswith("✖ curldiff: "), result.stderr)
         self.assertTrue(lines[1].startswith("Try: "), result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 

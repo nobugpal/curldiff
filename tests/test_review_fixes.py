@@ -34,7 +34,7 @@ class TimeoutValidationTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 2, result.stderr)
                     lines = result.stderr.strip().splitlines()
                     self.assertEqual(len(lines), 2, result.stderr)
-                    self.assertTrue(lines[0].startswith("curldiff: "), result.stderr)
+                    self.assertTrue(lines[0].startswith("✖ curldiff: "), result.stderr)
                     self.assertTrue(lines[1].startswith("Try: "), result.stderr)
                     self.assertNotIn("Traceback", result.stderr)
             self.assertFalse((Path(directory) / ".curldiff").exists())
@@ -98,7 +98,7 @@ class CurlValidationTests(unittest.TestCase):
             with self.subTest(curl=curl):
                 result = run_cli(["parse", "-c", curl])
                 self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertTrue(result.stderr.startswith("curldiff: "), result.stderr)
+                self.assertTrue(result.stderr.startswith("✖ curldiff: "), result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
 
     def test_invalid_methods_are_rejected(self):
@@ -112,7 +112,7 @@ class CurlValidationTests(unittest.TestCase):
             with self.subTest(curl=curl):
                 result = run_cli(["parse", "-c", curl])
                 self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertTrue(result.stderr.startswith("curldiff: "), result.stderr)
+                self.assertTrue(result.stderr.startswith("✖ curldiff: "), result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
 
 

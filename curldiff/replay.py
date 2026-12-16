@@ -1,7 +1,6 @@
 """Replay a curl request and compare its JSON response to a saved baseline."""
 
 import http.client
-import json
 import math
 import re
 import socket
@@ -12,8 +11,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .curl_parse import parse_curl
-from .diff import apply_ignores, count_fields, count_ignored_fields, structural_diff
+from .diff import (
+    apply_ignores,
+    count_compared_fields,
+    count_fields,
+    count_ignored_fields_both,
+    structural_diff,
+)
 from .errors import CurldiffError
+from .jsonutil import dumps_strict, loads_strict
 
 DEFAULT_TIMEOUT = 30.0
 REPLAY_HINT = "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users"
@@ -145,13 +151,12 @@ def _fetch_json(request_spec, timeout):
     finally:
         response.close()
 
-    try:
-        parsed = json.loads(text)
-    except ValueError as exc:
-        raise CurldiffError(
-            "response is not valid JSON: %s (curldiff diffs JSON responses only)" % exc,
-            "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users",
-        ) from exc
+    parsed = loads_strict(
+        text,
+        "response",
+        REPLAY_HINT,
+        invalid_template="{source} is not valid JSON: {error} (curldiff diffs JSON responses only)",
+    )
     return {"status": status, "content_type": content_type, "body": parsed}
 
 
@@ -169,7 +174,7 @@ def _save_baseline(path, label, request_spec, fetched):
     }
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        path.write_text(dumps_strict(payload, indent=2) + "\n", encoding="utf-8")
     except OSError as exc:
         raise CurldiffError(
             "cannot save baseline %s: %s" % (path, exc),
@@ -185,13 +190,12 @@ def _load_baseline(path):
             "cannot read baseline %s: %s" % (path, exc),
             "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users --save",
         ) from exc
-    try:
-        payload = json.loads(raw)
-    except ValueError as exc:
-        raise CurldiffError(
-            "baseline %s is not valid JSON: %s" % (path, exc),
-            "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users --save",
-        ) from exc
+    payload = loads_strict(
+        raw,
+        str(path),
+        "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users --save",
+        invalid_template="baseline {source} is not valid JSON: {error}",
+    )
     if not isinstance(payload, dict) or "body" not in payload:
         raise CurldiffError(
             "baseline %s is missing its 'body' field" % path,
@@ -227,12 +231,24 @@ def _validate_timeout(timeout):
     return timeout
 
 
-def replay_request_detailed(curl_command, label=None, ignore=None, save=False, timeout=DEFAULT_TIMEOUT, baseline_dir=None):
+def replay_request_detailed(
+    curl_command,
+    label=None,
+    ignore=None,
+    save=False,
+    timeout=DEFAULT_TIMEOUT,
+    baseline_dir=None,
+    include_stats=True,
+):
     """Like :func:`replay_request`, but also return human-readable stats.
 
     Returns ``(result, stats)`` where ``stats`` has ``method``, ``url``,
-    ``fields_compared`` (leaf values in the baseline response) and
-    ``ignored`` (fields hidden by ``--ignore``).
+    ``fields_compared`` (distinct leaf paths in scope across the filtered
+    comparison trees, or leaf values when saving a baseline) and ``ignored``
+    (unique field paths removed by ``--ignore`` across both sides).
+
+    ``include_stats=False`` skips all counter work, so machine-output paths
+    never fail on calculations they do not print.
     """
     request_spec = parse_curl(curl_command)
     timeout = _validate_timeout(timeout)
@@ -255,18 +271,17 @@ def replay_request_detailed(curl_command, label=None, ignore=None, save=False, t
 
     if save or not path.exists():
         _save_baseline(path, label, request_spec, fetched)
-        stats["fields_compared"] = count_fields(fetched["body"])
+        if include_stats:
+            stats["fields_compared"] = count_fields(fetched["body"])
         return {"status": 0, "baseline_saved": True, "label": label, "path": str(path)}, stats
 
     baseline_body = _load_baseline(path)
     before = apply_ignores(baseline_body, ignore)
     after = apply_ignores(fetched["body"], ignore)
     entries = structural_diff(before, after)
-    stats["fields_compared"] = count_fields(baseline_body)
-    stats["ignored"] = max(
-        count_ignored_fields(baseline_body, ignore),
-        count_ignored_fields(fetched["body"], ignore),
-    )
+    if include_stats:
+        stats["fields_compared"] = count_compared_fields(before, after)
+        stats["ignored"] = count_ignored_fields_both(baseline_body, fetched["body"], ignore)
     return {"status": 1 if entries else 0, "diff": entries}, stats
 
 
@@ -283,5 +298,6 @@ def replay_request(curl_command, label=None, ignore=None, save=False, timeout=DE
         save=save,
         timeout=timeout,
         baseline_dir=baseline_dir,
+        include_stats=False,
     )
     return result

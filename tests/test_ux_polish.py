@@ -90,7 +90,7 @@ class SummaryOutputTests(unittest.TestCase):
             self.assertEqual(quiet.returncode, 0, quiet.stderr)
             self.assertRegex(
                 quiet.stdout.strip(),
-                r"^✔ no differences  \(\d+ ms, 5 fields compared · 1 ignored\)$",
+                r"^✔ no differences  \(\d+ ms, 4 fields compared · 1 ignored\)$",
             )
 
             plain = run_cli(["replay", "-c", curl, "--label", "report"], cwd=directory)
@@ -283,7 +283,7 @@ class GuidanceTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         lines = result.stderr.strip().splitlines()
         self.assertEqual(len(lines), 2, result.stderr)
-        self.assertTrue(lines[0].startswith("curldiff: "), result.stderr)
+        self.assertTrue(lines[0].startswith("✖ curldiff: "), result.stderr)
         self.assertTrue(lines[1].startswith("Try: curldiff parse -c "), result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 

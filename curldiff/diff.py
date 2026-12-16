@@ -2,6 +2,8 @@
 
 import json
 
+from .jsonutil import dumps_strict
+
 
 def json_type(value):
     """Return the JSON type name for a Python value."""
@@ -29,73 +31,81 @@ def _join_index(path, index):
 
 
 def structural_diff(before, after):
-    """Compare two parsed JSON values and return typed, path-sorted entries."""
+    """Compare two parsed JSON values and return typed, path-sorted entries.
+
+    The walk is iterative so deeply nested documents (up to the depth the JSON
+    decoder accepts) do not exhaust the Python call stack.
+    """
     entries = []
-    _walk(before, after, "", entries)
-    entries.sort(key=lambda entry: entry["path"])
-    return entries
+    stack = [(before, after, "")]
+    while stack:
+        before_node, after_node, path = stack.pop()
+        before_type = json_type(before_node)
+        after_type = json_type(after_node)
 
+        if before_type != after_type:
+            entries.append({
+                "type": "type_changed",
+                "path": path,
+                "from_type": before_type,
+                "to_type": after_type,
+            })
+            continue
 
-def _walk(before, after, path, entries):
-    before_type = json_type(before)
-    after_type = json_type(after)
+        if before_type == "object":
+            for key in before_node:
+                if key not in after_node:
+                    entries.append({
+                        "type": "removed",
+                        "path": _join_key(path, key),
+                        "value": before_node[key],
+                    })
+            for key in after_node:
+                child_path = _join_key(path, key)
+                if key not in before_node:
+                    entries.append({
+                        "type": "added",
+                        "path": child_path,
+                        "value": after_node[key],
+                    })
+                else:
+                    stack.append((before_node[key], after_node[key], child_path))
+            continue
 
-    if before_type != after_type:
-        entries.append({
-            "type": "type_changed",
-            "path": path,
-            "from_type": before_type,
-            "to_type": after_type,
-        })
-        return
-
-    if before_type == "object":
-        for key in before:
-            if key not in after:
+        if before_type == "array":
+            # Arrays compare index-wise; LCS alignment is future work.
+            common = min(len(before_node), len(after_node))
+            for index in range(common):
+                stack.append((
+                    before_node[index],
+                    after_node[index],
+                    _join_index(path, index),
+                ))
+            for index in range(common, len(before_node)):
                 entries.append({
                     "type": "removed",
-                    "path": _join_key(path, key),
-                    "value": before[key],
+                    "path": _join_index(path, index),
+                    "value": before_node[index],
                 })
-        for key in after:
-            child_path = _join_key(path, key)
-            if key not in before:
+            for index in range(common, len(after_node)):
                 entries.append({
                     "type": "added",
-                    "path": child_path,
-                    "value": after[key],
+                    "path": _join_index(path, index),
+                    "value": after_node[index],
                 })
-            else:
-                _walk(before[key], after[key], child_path, entries)
-        return
+            continue
 
-    if before_type == "array":
-        # Arrays compare index-wise; LCS alignment is future work.
-        common = min(len(before), len(after))
-        for index in range(common):
-            _walk(before[index], after[index], _join_index(path, index), entries)
-        for index in range(common, len(before)):
+        # Scalars: null, boolean, number, string.
+        if before_node != after_node:
             entries.append({
-                "type": "removed",
-                "path": _join_index(path, index),
-                "value": before[index],
+                "type": "value_changed",
+                "path": path,
+                "from": before_node,
+                "to": after_node,
             })
-        for index in range(common, len(after)):
-            entries.append({
-                "type": "added",
-                "path": _join_index(path, index),
-                "value": after[index],
-            })
-        return
 
-    # Scalars: null, boolean, number, string.
-    if before != after:
-        entries.append({
-            "type": "value_changed",
-            "path": path,
-            "from": before,
-            "to": after,
-        })
+    entries.sort(key=lambda entry: entry["path"])
+    return entries
 
 
 def parse_ignore_list(ignore):
@@ -132,59 +142,116 @@ def apply_ignores(value, ignore):
     An ignore item without a dot matches any object key with that name.  An
     item containing a dot or array index matches an exact dotted path from the
     root (for example ``data.meta.ts`` or ``items[0].id``).
+
+    The copy is iterative so deeply nested documents do not exhaust the stack.
     """
     final_keys, exact_paths = _ignore_sets(ignore)
     if not final_keys and not exact_paths:
         return value
 
-    def walk(node, path):
+    def child_items(node, path):
         if isinstance(node, dict):
-            cleaned = {}
             for key, child in node.items():
                 key_text = str(key)
                 child_path = _join_key(path, key_text)
                 if key_text in final_keys or child_path in exact_paths:
                     continue
-                cleaned[key] = walk(child, child_path)
-            return cleaned
-        if isinstance(node, list):
-            return [walk(child, _join_index(path, index)) for index, child in enumerate(node)]
-        return node
+                yield key, child, child_path
+        else:
+            for index, child in enumerate(node):
+                yield index, child, _join_index(path, index)
 
-    return walk(value, "")
+    if isinstance(value, dict):
+        root = {}
+    elif isinstance(value, list):
+        root = []
+    else:
+        return value
+
+    stack = [(value, "", root)]
+    while stack:
+        node, path, target = stack.pop()
+        is_list = isinstance(node, list)
+        for key, child, child_path in child_items(node, path):
+            if isinstance(child, dict):
+                copied = {}
+                stack.append((child, child_path, copied))
+            elif isinstance(child, list):
+                copied = []
+                stack.append((child, child_path, copied))
+            else:
+                copied = child
+            if is_list:
+                target.append(copied)
+            else:
+                target[key] = copied
+    return root
 
 
-def count_ignored_fields(value, ignore):
-    """Count object fields that ``apply_ignores`` removes from ``value``."""
+def ignored_paths(value, ignore):
+    """Return the set of paths that ``apply_ignores`` removes from ``value``."""
     final_keys, exact_paths = _ignore_sets(ignore)
+    found = set()
     if not final_keys and not exact_paths:
-        return 0
+        return found
 
-    def walk(node, path):
+    stack = [(value, "")]
+    while stack:
+        node, path = stack.pop()
         if isinstance(node, dict):
-            total = 0
             for key, child in node.items():
                 key_text = str(key)
                 child_path = _join_key(path, key_text)
                 if key_text in final_keys or child_path in exact_paths:
-                    total += 1
+                    found.add(child_path)
                 else:
-                    total += walk(child, child_path)
-            return total
-        if isinstance(node, list):
-            return sum(walk(child, _join_index(path, index)) for index, child in enumerate(node))
-        return 0
+                    stack.append((child, child_path))
+        elif isinstance(node, list):
+            for index, child in enumerate(node):
+                stack.append((child, _join_index(path, index)))
+    return found
 
-    return walk(value, "")
+
+def count_ignored_fields(value, ignore):
+    """Count fields that ``apply_ignores`` removes from one tree."""
+    return len(ignored_paths(value, ignore))
+
+
+def count_ignored_fields_both(before, after, ignore):
+    """Count unique ignored paths across both compared trees."""
+    return len(ignored_paths(before, ignore) | ignored_paths(after, ignore))
+
+
+def leaf_paths(value):
+    """Return the set of leaf paths (scalars) in a parsed JSON value."""
+    paths = set()
+    stack = [(value, "")]
+    while stack:
+        node, path = stack.pop()
+        if isinstance(node, dict):
+            for key, child in node.items():
+                stack.append((child, _join_key(path, str(key))))
+        elif isinstance(node, list):
+            for index, child in enumerate(node):
+                stack.append((child, _join_index(path, index)))
+        else:
+            paths.add(path)
+    return paths
 
 
 def count_fields(value):
-    """Count leaf JSON values (scalars) in a parsed document."""
-    if isinstance(value, dict):
-        return sum(count_fields(child) for child in value.values())
-    if isinstance(value, list):
-        return sum(count_fields(child) for child in value)
-    return 1
+    """Count leaf JSON values (scalars) in a parsed document, iteratively."""
+    return len(leaf_paths(value))
+
+
+def count_compared_fields(before, after):
+    """Count distinct leaf paths present on either side of the comparison.
+
+    Counters are computed from the after-ignore trees, so ignored fields do not
+    inflate ``fields compared``.  A path present on both sides (including a
+    value change) counts once.
+    """
+    return len(leaf_paths(before) | leaf_paths(after))
 
 
 def summarize_entries(entries):
@@ -198,7 +265,7 @@ def summarize_entries(entries):
 
 
 def _dump(value):
-    return json.dumps(value, sort_keys=True, ensure_ascii=True)
+    return dumps_strict(value, sort_keys=True, ensure_ascii=True)
 
 
 def _escape_text(text):
@@ -386,7 +453,7 @@ def render_parse_summary(request, elapsed_ms=None, color=False, icons=None):
 def render_diff(entries, output_format="text", color=False, icons=None):
     """Render diff entries as either text lines or a JSON array."""
     if output_format == "json":
-        return json.dumps(entries, indent=2)
+        return dumps_strict(entries, indent=2)
     icons = icons or UNICODE_ICONS
     if not entries:
         return render_no_differences(color=color, icons=icons)

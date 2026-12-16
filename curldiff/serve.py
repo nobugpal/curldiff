@@ -1,17 +1,15 @@
 """Minimal local web UI and JSON API for curldiff."""
 
 import ipaddress
-import json
 import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 from .errors import CurldiffError
+from .jsonutil import dumps_strict, loads_strict
 from .replay import replay_request
 
 MAX_BODY_BYTES = 1024 * 1024
-SERVE_HINT = "curldiff serve --host 127.0.0.1 --port 8765"
-API_HINT = "curl -X POST http://127.0.0.1:8765/api/replay -H 'Content-Type: application/json' -d '{\"curl\": \"curl http://localhost:3000/api/users/1\"}'"
 
 PAGE_HTML = """<!doctype html>
 <html lang="en">
@@ -308,6 +306,44 @@ PAGE_HTML = """<!doctype html>
 """
 
 
+def _display_host(host):
+    if ":" in host and not host.startswith("["):
+        return "[%s]" % host
+    return host
+
+
+def _bound_host(server):
+    host = server.server_address[0]
+    if host in ("0.0.0.0", ""):
+        return "127.0.0.1"
+    if host == "::":
+        return "::1"
+    return host
+
+
+def _base_url(server):
+    return "http://%s:%d" % (_display_host(_bound_host(server)), server.server_address[1])
+
+
+def _serve_command(host="127.0.0.1", port=8765):
+    return "curldiff serve --host %s --port %d" % (_display_host(host), port)
+
+
+def _serve_hint(server):
+    return _serve_command(_bound_host(server), server.server_address[1])
+
+
+def _api_hint(server):
+    return (
+        "curl -X POST %s/api/replay -H 'Content-Type: application/json' "
+        "-d '{\"curl\": \"curl http://localhost:3000/api/users/1\"}'" % _base_url(server)
+    )
+
+
+def _origin_hint(server):
+    return "Open %s/ directly instead of calling the API cross-origin" % _base_url(server)
+
+
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -383,52 +419,78 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _send_json(self, status, payload):
-        body = (json.dumps(payload, ensure_ascii=True) + "\n").encode("utf-8")
+        try:
+            text = dumps_strict(payload, ensure_ascii=True, hint=_api_hint(self.server))
+        except CurldiffError:
+            status = 500
+            text = dumps_strict(
+                {
+                    "status": 2,
+                    "error": "cannot serialize JSON response",
+                    "hint": _api_hint(self.server),
+                },
+                ensure_ascii=True,
+                hint=_api_hint(self.server),
+            )
+        body = (text + "\n").encode("utf-8")
         self._send(status, "application/json; charset=utf-8", body)
 
-    def _reject(self, status, error, hint):
+    def _reject(self, status, error, hint, drain=False):
+        if drain:
+            self._discard_body()
         self._send_json(status, {"status": 2, "error": error, "hint": hint})
+
+    def _discard_body(self):
+        """Consume a declared request body so closing cannot reset the peer."""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return
+        if 0 < length <= MAX_BODY_BYTES:
+            try:
+                self.rfile.read(length)
+            except OSError:
+                pass
 
     def do_GET(self):
         if not _host_header_allowed(self.headers.get("Host")):
             self._reject(
                 403,
                 "forbidden host: curldiff serve only accepts loopback Host headers",
-                SERVE_HINT,
+                _serve_hint(self.server),
             )
             return
         if urlparse(self.path).path == "/":
             self._send(200, "text/html; charset=utf-8", PAGE_HTML.encode("utf-8"))
         else:
-            self._reject(404, "not found", "Open http://127.0.0.1:8765/ in a browser")
+            self._reject(404, "not found", "Open %s/ in a browser" % _base_url(self.server))
 
     def do_POST(self):
         if not _host_header_allowed(self.headers.get("Host")):
             self._reject(
                 403,
                 "forbidden host: curldiff serve only accepts loopback Host headers",
-                SERVE_HINT,
+                _serve_hint(self.server),
+                drain=True,
             )
             return
         if urlparse(self.path).path != "/api/replay":
-            self._reject(404, "not found", API_HINT)
+            self._reject(404, "not found", _api_hint(self.server))
             return
         if not _origin_allowed(self.headers.get("Origin"), self.server.server_address[1]):
             self._reject(
                 403,
                 "forbidden origin: cross-origin requests are rejected to protect local baselines",
-                "Open http://%s:%d/ directly instead of calling the API cross-origin"
-                % (
-                    "127.0.0.1" if self.server.server_address[0] in ("0.0.0.0", "") else self.server.server_address[0],
-                    self.server.server_address[1],
-                ),
+                _origin_hint(self.server),
+                drain=True,
             )
             return
         if not _is_json_content_type(self.headers.get("Content-Type")):
             self._reject(
                 415,
                 "Content-Type must be application/json",
-                API_HINT,
+                _api_hint(self.server),
+                drain=True,
             )
             return
 
@@ -440,25 +502,31 @@ class Handler(BaseHTTPRequestHandler):
             self._reject(
                 400,
                 "invalid Content-Length (max %d bytes)" % MAX_BODY_BYTES,
-                API_HINT,
+                _api_hint(self.server),
             )
             return
 
         raw = self.rfile.read(length)
         try:
-            payload = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as exc:
-            self._reject(
-                400,
-                "invalid JSON body: %s" % exc,
-                API_HINT,
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            self._reject(400, "invalid JSON body: %s" % exc, _api_hint(self.server))
+            return
+        try:
+            payload = loads_strict(
+                text,
+                "request body",
+                _api_hint(self.server),
+                invalid_template="invalid JSON body: {error}",
             )
+        except CurldiffError as exc:
+            self._reject(400, str(exc), _api_hint(self.server))
             return
         if not isinstance(payload, dict):
             self._reject(
                 400,
                 "request body must be a JSON object",
-                API_HINT,
+                _api_hint(self.server),
             )
             return
 
@@ -477,18 +545,22 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(ignore, list):
             ignore = ",".join(str(item) for item in ignore)
         elif not isinstance(ignore, str):
-            self._reject(400, "'ignore' must be a string or list of strings", API_HINT)
+            self._reject(400, "'ignore' must be a string or list of strings", _api_hint(self.server))
             return
 
         save = payload.get("save", False)
         if not isinstance(save, bool):
-            self._reject(400, "'save' must be a boolean", API_HINT)
+            self._reject(400, "'save' must be a boolean", _api_hint(self.server))
             return
 
         try:
             result = replay_request(curl, ignore=ignore, save=save)
         except CurldiffError as exc:
-            result = {"status": 2, "error": str(exc), "hint": getattr(exc, "hint", None) or API_HINT}
+            result = {
+                "status": 2,
+                "error": str(exc),
+                "hint": getattr(exc, "hint", None) or _api_hint(self.server),
+            }
         self._send_json(200, result)
 
 
@@ -500,13 +572,13 @@ def _check_loopback(host):
     except ValueError as exc:
         raise CurldiffError(
             "host must be a loopback address (got %r)" % host,
-            SERVE_HINT,
+            _serve_command(),
         ) from exc
     if not address.is_loopback:
         raise CurldiffError(
             "refusing to bind non-loopback host %r: the UI can replay arbitrary curls and "
             "write baselines, so it only listens on loopback" % host,
-            "curldiff serve --host 127.0.0.1",
+            _serve_command(),
         )
 
 
@@ -516,7 +588,7 @@ def serve(host="127.0.0.1", port=8765):
     if not isinstance(port, int) or not 0 <= port <= 65535:
         raise CurldiffError(
             "port must be between 0 and 65535",
-            SERVE_HINT,
+            _serve_command(),
         )
 
     server_class = _Server6 if ":" in host else _Server
@@ -525,7 +597,7 @@ def serve(host="127.0.0.1", port=8765):
     except OSError as exc:
         raise CurldiffError(
             "cannot bind %s:%s: %s" % (host, port, exc),
-            "curldiff serve --host 127.0.0.1 --port 8765",
+            _serve_command("127.0.0.1", port if isinstance(port, int) and port > 0 else 8765),
         ) from exc
 
     actual_port = server.server_address[1]

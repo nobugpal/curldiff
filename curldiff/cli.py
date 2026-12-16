@@ -1,7 +1,6 @@
 """Command-line interface for curldiff."""
 
 import argparse
-import json
 import os
 import sys
 import time
@@ -10,8 +9,8 @@ from . import __version__
 from .curl_parse import parse_curl
 from .diff import (
     apply_ignores,
-    count_fields,
-    count_ignored_fields,
+    count_compared_fields,
+    count_ignored_fields_both,
     icons_for_encoding,
     render_baseline_saved,
     render_diff,
@@ -20,7 +19,8 @@ from .diff import (
     structural_diff,
 )
 from .errors import CurldiffError
-from .replay import replay_request_detailed
+from .jsonutil import dumps_strict, loads_strict
+from .replay import replay_request, replay_request_detailed
 from .serve import serve
 
 _REPLAY_EXAMPLE = "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users"
@@ -35,7 +35,8 @@ Examples:
   curldiff serve
   curldiff diff baseline.json current.json
 
-Run 'curldiff --help' for all commands and options.""" % __version__
+Run 'curldiff --help' for all commands and options.
+Try: curldiff --help""" % __version__
 
 
 def _stream_encoding(stream):
@@ -55,9 +56,13 @@ def _write_line(text, stream):
     _write(text + "\n", stream)
 
 
+def _stderr_error_marker():
+    return icons_for_encoding(_stream_encoding(sys.stderr))["err"]
+
+
 def _report_error(exc, stream=None):
     stream = sys.stderr if stream is None else stream
-    _write_line("curldiff: %s" % exc, stream)
+    _write_line("%s curldiff: %s" % (_stderr_error_marker(), exc), stream)
     hint = getattr(exc, "hint", None) or "curldiff --help"
     _write_line("Try: %s" % hint, stream)
 
@@ -68,7 +73,7 @@ class _FriendlyParser(argparse.ArgumentParser):
     example = _REPLAY_EXAMPLE
 
     def error(self, message):
-        _write_line("curldiff: error: %s" % message, sys.stderr)
+        _write_line("%s curldiff: error: %s" % (_stderr_error_marker(), message), sys.stderr)
         _write_line("Try: %s" % (self.example or "curldiff --help"), sys.stderr)
         _write_line("Run '%s --help' for all options." % self.prog, sys.stderr)
         self.exit(2)
@@ -77,17 +82,18 @@ class _FriendlyParser(argparse.ArgumentParser):
 def _load_json_file(path):
     try:
         with open(path, "r", encoding="utf-8-sig") as handle:
-            return json.load(handle)
+            text = handle.read()
     except OSError as exc:
         raise CurldiffError(
             "cannot read %s: %s" % (path, exc),
-            "Check the file path, then run: curldiff diff baseline.json current.json",
+            "curldiff diff baseline.json current.json",
         ) from exc
-    except ValueError as exc:
-        raise CurldiffError(
-            "invalid JSON in %s: %s" % (path, exc),
-            "Fix the JSON syntax, then run: curldiff diff baseline.json current.json",
-        ) from exc
+    return loads_strict(
+        text,
+        str(path),
+        "curldiff diff baseline.json current.json",
+        invalid_template="invalid JSON in {source}: {error}",
+    )
 
 
 def _enable_windows_ansi():
@@ -156,7 +162,7 @@ def _cmd_parse(args):
     request = parse_curl(args.curl)
     elapsed_ms = (time.perf_counter() - started) * 1000.0
     if _output_format(args) == "json":
-        _write_line(json.dumps(request, indent=2), sys.stdout)
+        _write_line(dumps_strict(request, indent=2), sys.stdout)
     else:
         _write_line(
             render_parse_summary(
@@ -172,6 +178,16 @@ def _cmd_parse(args):
 
 def _cmd_replay(args):
     started = time.perf_counter()
+    if _output_format(args) == "json":
+        result = replay_request(
+            args.curl,
+            label=args.label,
+            ignore=args.ignore,
+            save=args.save,
+            timeout=args.timeout,
+        )
+        _write_line(dumps_strict(result, indent=2), sys.stdout)
+        return result["status"]
     result, stats = replay_request_detailed(
         args.curl,
         label=args.label,
@@ -180,9 +196,6 @@ def _cmd_replay(args):
         timeout=args.timeout,
     )
     elapsed_ms = (time.perf_counter() - started) * 1000.0
-    if _output_format(args) == "json":
-        _write_line(json.dumps(result, indent=2), sys.stdout)
-        return result["status"]
     color = _use_color(args)
     icons = _stdout_icons()
     if result.get("baseline_saved"):
@@ -223,15 +236,12 @@ def _cmd_diff(args):
         _write_line(render_diff(entries, "json"), sys.stdout)
         return 1 if entries else 0
     elapsed_ms = (time.perf_counter() - started) * 1000.0
-    ignored = max(
-        count_ignored_fields(before_raw, args.ignore),
-        count_ignored_fields(after_raw, args.ignore),
-    )
+    ignored = count_ignored_fields_both(before_raw, after_raw, args.ignore)
     _write_line(
         render_diff_report(
             entries,
             elapsed_ms=elapsed_ms,
-            fields_compared=count_fields(before_raw),
+            fields_compared=count_compared_fields(before, after),
             ignored=ignored,
             color=_use_color(args),
             icons=_stdout_icons(),
@@ -326,10 +336,17 @@ def main(argv=None):
         _report_error(exc)
         return 2
     except UnicodeEncodeError as exc:
-        _write_line("curldiff: cannot encode output for this terminal: %s" % exc, sys.stderr)
+        _write_line(
+            "%s curldiff: cannot encode output for this terminal: %s"
+            % (_stderr_error_marker(), exc),
+            sys.stderr,
+        )
         _write_line("Try: set PYTHONIOENCODING=utf-8", sys.stderr)
         return 2
     except Exception as exc:
-        _write_line("curldiff: unexpected error: %s" % exc, sys.stderr)
+        _write_line(
+            "%s curldiff: unexpected error: %s" % (_stderr_error_marker(), exc),
+            sys.stderr,
+        )
         _write_line("Try: curldiff --help", sys.stderr)
         return 2

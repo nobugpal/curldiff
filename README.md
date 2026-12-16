@@ -64,7 +64,7 @@ curldiff replay -c "curl 'http://localhost:3000/api/users/1'" --save
 
 ## Real terminal output
 
-Human-readable text mode leads with one status line, indents one row per change, and ends with a summary panel. Captured from real runs:
+Human-readable text mode leads with one status line, indents one row per change, and — when there are differences — ends with a summary panel (`no differences` stays a single line). Captured from real runs:
 
 ```text
 $ curldiff replay -c "curl 'http://127.0.0.1:52041/api/users/1'" --label users
@@ -72,7 +72,7 @@ $ curldiff replay -c "curl 'http://127.0.0.1:52041/api/users/1'" --label users
 [exit 0]
 
 $ curldiff replay -c "curl 'http://127.0.0.1:52041/api/users/1'" --label users --ignore updated_at
-✔ no differences  (38 ms, 5 fields compared · 1 ignored)
+✔ no differences  (38 ms, 4 fields compared · 1 ignored)
 [exit 0]
 
 $ curldiff replay -c "curl 'http://127.0.0.1:52041/api/users/1'" --label users --ignore updated_at
@@ -106,9 +106,10 @@ $ PYTHONUTF8=0 PYTHONIOENCODING=ascii curldiff diff a.json b.json
 ```
 
 - **Colors:** green = added, red = removed, yellow = value_changed / type_changed. Colors turn on automatically when stdout is a TTY (and the Windows console supports VT / can be switched to it). `--color` forces ANSI colors and overrides a non-empty `NO_COLOR` (handy for demos/CI logs); `--no-color` or a non-empty `NO_COLOR` disables them. `--color` and `--no-color` are mutually exclusive.
-- **Pipes and JSON:** piped output is plain by default; `--color` is the only way to force ANSI into a pipe. `--json` / `--format json` output is always pure JSON — no icons, colors, or summary panel — and stays machine-parsable.
+- **Counters:** `fields compared` counts distinct leaf paths in scope across both after-ignore trees (a path present on both sides, including a value change, counts once); `ignored` counts unique field paths removed by `--ignore` across both sides. Baseline-save lines show the leaf count of the saved response.
+- **Pipes and JSON:** piped output is plain by default; `--color` is the only way to force ANSI into a pipe. `--json` / `--format json` output is always pure JSON — no icons, colors, or summary panel — and stays machine-parsable. Non-finite numbers (`NaN`, `Infinity`, or overflowing literals such as `1e400`) are rejected on input and output with `curldiff: unsupported non-finite number ...` (exit `2`) instead of emitting invalid JSON.
 - **Safe text:** control and non-printable characters in paths are escaped (`\x1b`, `\n`, …) in text output, so JSON keys cannot inject terminal escapes; `--json` output remains valid JSON with original paths. Entries are sorted by `path`, so output is deterministic.
-- **Friendly errors:** every failure prints `curldiff: <what went wrong>` plus a runnable `Try: <next command>` on stderr and exits `2`; tracebacks are never shown.
+- **Friendly errors:** runtime failures print `✖ curldiff: <what went wrong>` plus a runnable `Try: <next command>` on stderr and exit `2` (the marker falls back to `[x]` when the terminal encoding cannot represent `✖`). Argparse errors print `✖ curldiff: error: <message>`, `Try: <concrete example>`, and `Run 'curldiff --help' for all options.`; no arguments prints the intro plus examples and `Try: curldiff --help`. Tracebacks are never shown.
 
 ## For AI Agents
 
@@ -120,7 +121,7 @@ $ PYTHONUTF8=0 PYTHONIOENCODING=ascii curldiff diff a.json b.json
 | --- | --- | --- | --- |
 | `0` | Baseline saved, or no differences | `baseline saved` / `no differences` / JSON | — |
 | `1` | Structural differences found | text diff or JSON | — |
-| `2` | Usage, curl parse, network/timeout, non-JSON, or file error | — | `curldiff: <message>` plus `Try: <runnable example>` (argparse errors print `curldiff: error: <message>`, `Try: ...`, and `Run 'curldiff --help'`; `--help` itself prints the standard argparse `usage:` block) |
+| `2` | Usage, curl parse, network/timeout, non-JSON, non-finite number, or file error | — | `✖ curldiff: <message>` plus `Try: <runnable example>` (argparse errors print `✖ curldiff: error: <message>`, `Try: ...`, and `Run 'curldiff --help'`; `--help` itself prints the standard argparse `usage:` block; the marker is `[x]` when stdout/stderr cannot encode `✖`) |
 
 ### `--json` output shapes
 
@@ -210,13 +211,13 @@ The method defaults to `GET`, or `POST` when data is present without `-X`. Repea
 
 Executes the request and stores baselines in `.curldiff/baselines/<label>.json` (relative to the current directory). The default label is a slug of `METHOD url`; explicit labels may contain letters, digits, `.`, `_`, and `-`.
 
-- No baseline yet: saves the response and prints `✔ baseline saved  METHOD URL  (12 ms, 4 fields)` (exit `0`).
+- No baseline yet: saves the response and prints `✔ baseline saved  METHOD URL  (12 ms, 4 fields)` where `4 fields` is the leaf count of the saved response (exit `0`).
 - Baseline exists: prints a status header (`⚠ N differences  (18 ms, 5 fields compared · 1 ignored)` or `✔ no differences  (...)`) followed by indented, icon-prefixed rows and a `summary:` line with per-type counts, ignored-field count, and elapsed ms (exit `0` if identical, `1` if different).
 - `--save`: overwrites the baseline with the current response (exit `0`).
 - `--timeout S`: request timeout in seconds (default `30`); must be finite, positive, and within the platform's socket limit.
 - `--format json` / `--json`: prints `{"status": 0|1, "diff": [...]}` (or `{"status": 0, "baseline_saved": true, "label": ..., "path": ...}`) with no icons, ANSI codes, or summary panel.
 - Text output uses Unicode icons and is colored on a TTY; icons automatically fall back to ASCII when stdout cannot encode them, `--color` forces colors, and `--no-color` or `NO_COLOR=1` disables them.
-- Runtime errors (curl parse, network, timeout, non-JSON response, invalid values) print `curldiff: <message>` plus a runnable `Try: <next command>` on stderr and exit `2`. Argparse errors print `curldiff: error: <message>`, `Try: <concrete example>`, and `Run 'curldiff --help' for all options.` (no bare `usage:` dump), and also exit `2`. Tracebacks are never shown.
+- Runtime errors (curl parse, network, timeout, non-JSON response, non-finite number, invalid values) print `✖ curldiff: <message>` plus a runnable `Try: <next command>` on stderr and exit `2`. Argparse errors print `✖ curldiff: error: <message>`, `Try: <concrete example>`, and `Run 'curldiff --help' for all options.` (no bare `usage:` dump), and also exit `2`. Tracebacks are never shown.
 - Response bodies are capped at 10 MiB raw and 10 MiB decompressed; larger responses exit `2`.
 
 Baseline files contain the parsed response under `body` and request metadata (`label`, `method`, `url`, `saved_at`, `http_status`, `content_type`) under `meta`.
