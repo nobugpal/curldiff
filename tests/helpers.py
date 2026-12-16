@@ -1,5 +1,6 @@
 """Shared helpers for the curldiff acceptance tests."""
 
+import io
 import json
 import os
 import socket
@@ -11,6 +12,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class TtyBuffer(io.StringIO):
+    """A stdout stub that reports itself as a terminal."""
+
+    def isatty(self):
+        return True
 
 
 def cli_env():
