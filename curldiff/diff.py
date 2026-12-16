@@ -152,6 +152,17 @@ def _dump(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=True)
 
 
+def _escape_text(text):
+    """Escape control/non-printable characters so paths cannot emit ANSI."""
+    parts = []
+    for char in text:
+        if char.isprintable():
+            parts.append(char)
+        else:
+            parts.append(char.encode("unicode_escape").decode("ascii"))
+    return "".join(parts)
+
+
 ANSI_RESET = "\x1b[0m"
 _TYPE_COLORS = {
     "added": "\x1b[32m",       # green
@@ -163,7 +174,7 @@ _TYPE_COLORS = {
 
 def _format_entry(entry, color=False):
     kind = entry["type"]
-    path = entry["path"] or "$"
+    path = _escape_text(entry["path"] or "$")
     if kind == "added":
         line = "added %s: %s" % (path, _dump(entry["value"]))
     elif kind == "removed":
