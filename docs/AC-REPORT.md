@@ -714,7 +714,7 @@ Temporary venv `%TEMP%\curldiff-venv`, fixture directory `%TEMP%\curldiff-r3`, e
 
 Captured on branch `feature/polish` using the installed `curldiff` console script from a fresh venv against a local stdlib HTTP fixture.
 
-- Pinned SHA: `1322a75f74fd4da56621357934236afc4b72b6ac` (code + tests + README; this document follows in the docs commit)
+- Pinned SHA: `1e8acf979454f1d1336b31e06f95a43ba20d4884` (final Round 4 HEAD; code + tests + README at `1322a75f74fd4da56621357934236afc4b72b6ac`, this document at `1e8acf9`)
 - Python: `3.12.10`
 - Platform: `Windows-10-10.0.19045-SP0`
 - pip index: `https://pypi.tuna.tsinghua.edu.cn/simple`
@@ -803,7 +803,7 @@ $ set -o pipefail; curldiff replay -c "curl http://127.0.0.1:54099/api/user" --l
   summary: 1 added M-BM-7 1 removed M-BM-7 2 value_changed M-BM-7 1 type_changed M-BM-7 0 ignored M-BM-7 39 ms^M
 [exit code: 1]
 
-$ curldiff parse -c "curl -X POST 'http://localhost:3000/api/items' -H 'Content-Type: application/json' -H 'X-Token: abc' -d '{"name": "widget"}'" --format text
+$ curldiff parse -c "curl -X POST 'http://localhost:3000/api/items' -H 'Content-Type: application/json' -H 'X-Token: abc' -d '{\"name\": \"widget\"}'" --format text
 ✔ parsed POST http://localhost:3000/api/items  (2 headers, 18-byte body, 0 ms)
 [exit code: 0]
 
@@ -916,3 +916,145 @@ OK
 ### R4.4 — Cleanup
 
 Temporary venv and fixture state under `%TEMP%\curldiff-r4`, plus all loopback servers, were terminated/removed after capture.
+
+## Round 5 — fix round 4 review findings
+
+Captured on branch `feature/polish` using the installed `curldiff` console script from a fresh venv against a local stdlib HTTP fixture.
+
+- Pinned SHA: `2fbbc8502b40e7cbb02698b994d2596e72abe5a6` (code + tests + README; this document follows in the docs commit)
+- Python: `3.12.10`
+- Platform: `Windows-10-10.0.19045-SP0`
+- pip index: `https://pypi.tuna.tsinghua.edu.cn/simple`
+- Temp venv: `%TEMP%\curldiff-r5\venv` (removed after capture)
+- Fixture: stdlib `http.server.ThreadingHTTPServer` on `127.0.0.1:<free port>`; `/api/deep` returns a 600-level nested JSON array (`[[[…0…]]]`), `/api/nonfinite` returns `{"added": 1e400}` (JSON `inf`), and other paths return a state payload. Script under `%TEMP%\curldiff-r5` (removed after capture).
+- Commands run with `PYTHONUTF8=1` unless an explicit fallback encoding is shown.
+
+### R5.1 — Fresh venv install + version
+
+```sh
+python -m venv "$TEMP/curldiff-r5/venv"
+"$TEMP/curldiff-r5/venv/Scripts/python.exe" -m pip install -q .
+```
+
+Exit code: `0` (venv creation, pip install); `curldiff --version` → `curldiff 0.1.0` (exit `0`).
+
+### R5.2 — Real terminal runs (deep JSON, counters, non-finite policy, error markers, dynamic serve hints)
+
+```text
+$ curldiff --version
+curldiff 0.1.0
+[exit code: 0]
+
+$ curldiff replay -c "curl http://127.0.0.1:51860/api/deep" --label deep --json
+{
+  "status": 0,
+  "baseline_saved": true,
+  "label": "deep",
+  "path": ".curldiff\\baselines\\deep.json"
+}
+[exit code: 0]
+
+$ curldiff replay -c "curl http://127.0.0.1:51860/api/deep" --label deep
+✔ no differences  (36 ms, 1 field compared)
+[exit code: 0]
+
+$ curldiff diff a.json b.json --ignore a
+✔ no differences  (1 ms, 0 fields compared · 1 ignored)
+[exit code: 0]
+
+$ curldiff diff empty.json added.json
+⚠ 1 difference  (1 ms, 1 field compared)
+  ✚ added added: 1
+  summary: 1 added · 0 removed · 0 value_changed · 0 type_changed · 0 ignored · 1 ms
+[exit code: 1]
+
+$ curldiff diff left.json right.json --ignore a,b
+✔ no differences  (1 ms, 0 fields compared · 2 ignored)
+[exit code: 0]
+
+$ curldiff diff a.json overflow.json --json --color
+✖ curldiff: unsupported non-finite number inf at added in overflow.json
+Try: curldiff diff baseline.json current.json
+[exit code: 2]
+
+$ curldiff diff a.json nan.json --json
+✖ curldiff: unsupported non-finite number NaN in nan.json
+Try: curldiff diff baseline.json current.json
+[exit code: 2]
+
+$ curldiff replay -c "curl http://127.0.0.1:51860/api/nonfinite" --label nonfinite --json
+✖ curldiff: unsupported non-finite number inf at added in response
+Try: curldiff replay -c "curl 'http://localhost:3000/api/users/1'" --label users
+[exit code: 2]
+
+$ curldiff parse -c "curl -H 'NoColon' 'http://host/'"
+✖ curldiff: header must look like 'Name: value': 'NoColon'
+Try: curldiff parse -c "curl 'http://localhost:3000/api/users/1'"
+[exit code: 2]
+
+$ curldiff 
+curldiff 0.1.0 — replay a curl command and see exactly which JSON fields changed.
+
+No login. No cloud. Zero collection setup.
+
+Examples:
+  curldiff parse -c "curl 'http://localhost:3000/api/users/1'"
+  curldiff replay -c "curl 'http://localhost:3000/api/users/1'" --label users
+  curldiff serve
+  curldiff diff baseline.json current.json
+
+Run 'curldiff --help' for all commands and options.
+Try: curldiff --help
+[exit code: 2]
+
+$ curldiff diff missing-baseline.json current.json
+✖ curldiff: cannot read missing-baseline.json: [Errno 2] No such file or directory: 'missing-baseline.json'
+Try: curldiff diff baseline.json current.json
+[exit code: 2]
+
+$ PYTHONUTF8=0 PYTHONIOENCODING=cp1252 curldiff parse -c "curl -H 'NoColon' 'http://host/'"
+[x] curldiff: header must look like 'Name: value': 'NoColon'
+
+Try: curldiff parse -c "curl 'http://localhost:3000/api/users/1'"
+
+[exit code: 2]
+
+$ curldiff serve --host 127.0.0.1 --port 51864
+GET / -> 200 text/html; charset=utf-8
+
+$ curl -s http://127.0.0.1:51864/api/replay -H 'Content-Type: text/plain' -d '{}'
+{"status": 2, "error": "Content-Type must be application/json", "hint": "curl -X POST http://127.0.0.1:51864/api/replay -H 'Content-Type: application/json' -d '{\"curl\": \"curl http://localhost:3000/api/users/1\"}'"}
+[http 415]
+
+$ curl -s http://127.0.0.1:51864/api/replay -H 'Host: evil.example' -H 'Content-Type: application/json' -d '{}'
+{"status": 2, "error": "forbidden host: curldiff serve only accepts loopback Host headers", "hint": "curldiff serve --host 127.0.0.1 --port 51864"}
+[http 403]
+
+$ curl -s http://127.0.0.1:51864/api/replay -H 'Origin: http://evil.example' -H 'Content-Type: application/json' -d '{}'
+{"status": 2, "error": "forbidden origin: cross-origin requests are rejected to protect local baselines", "hint": "Open http://127.0.0.1:51864/ directly instead of calling the API cross-origin"}
+[http 403]
+```
+
+### R5.3 — Full unit suite
+
+Command:
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+Exit code: `0`
+
+```text
+...
+----------------------------------------------------------------------
+Ran 94 tests in 34.726s
+
+OK
+```
+
+(36 pre-existing tests + 16 in `tests/test_polish.py` + 13 in `tests/test_review_fixes.py` + 14 in `tests/test_ux_polish.py` + 15 in `tests/test_round4_fixes.py`.)
+
+### R5.4 — Cleanup
+
+Temporary venv and fixture state under `%TEMP%\curldiff-r5`, plus all loopback servers, were terminated/removed after capture.

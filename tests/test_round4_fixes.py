@@ -390,7 +390,7 @@ class GuidancePolishTests(unittest.TestCase):
     def test_docs_match_the_reviewed_behavior(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("when there are differences", readme)
-        self.assertIn("curldiff: ✖", readme)
+        self.assertIn("✖ curldiff:", readme)
         self.assertIn("distinct leaf paths", readme)
         self.assertIn("unique field paths", readme)
 

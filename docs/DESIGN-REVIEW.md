@@ -38,7 +38,7 @@ Reviewed SHA: `4351717aa9ed203ce300a766e216bd6d5bb1c87d`. All findings below are
 
 ## Round 4 — UX polish & professional visual feedback
 
-Reviewed base SHA: `2e2c3b008b8a3ecbe44f6e380fb123402c43adca` (code + tests + README pinned at `1322a75f74fd4da56621357934236afc4b72b6ac`; this document and `docs/AC-REPORT.md` follow in the docs commit).
+Reviewed base SHA: `2e2c3b008b8a3ecbe44f6e380fb123402c43adca` (final Round 4 HEAD: `1e8acf979454f1d1336b31e06f95a43ba20d4884`; code + tests + README at `1322a75f74fd4da56621357934236afc4b72b6ac`, docs at `1e8acf9`).
 
 | # | Area | Gap found | Fix |
 | --- | --- | --- | --- |
@@ -50,6 +50,18 @@ Reviewed base SHA: `2e2c3b008b8a3ecbe44f6e380fb123402c43adca` (code + tests + RE
 | U6 | `serve` dashboard | Page needed clearer feedback states. | Added empty state (`Paste a curl command and press Replay` + example), loading/disabled controls and `aria-busy` while running, success/warning/error status banner, summary counters (`added`/`removed`/`changed`/`type_changed`), `type_changed` row highlight, `Ctrl+Enter`/`Cmd+Enter` replay, and responsive stacking. Loopback/CSRF/Host guards unchanged; rejection bodies stay JSON and add `hint`. |
 | U7 | Docs & tests | README terminal samples and docs described the old bare output; no coverage for icons, fallback, purity, or guidance. | Re-captured real terminal samples in `README.md`; added `tests/test_ux_polish.py` (14 tests: summaries/icons, cp1252/ascii fallback, JSON purity, no-args/argparse/file/serve guidance, dashboard markers and security hints); updated exact-string assertions in `tests/test_polish.py` and `tests/test_review_fixes.py`; recorded real fresh-venv runs in `docs/AC-REPORT.md` (Round 4). |
 
+## Round 5 — fix polish review round 4 findings
+
+Reviewed SHA: `1e8acf979454f1d1336b31e06f95a43ba20d4884`. All findings below are fixed on `feature/polish`; each has a regression test in `tests/test_round4_fixes.py`.
+
+| Finding | Severity | Gap | Fix | Regression tests |
+| --- | --- | --- | --- | --- |
+| R4-P1 | HIGH | `count_fields` (and the other recursive walks) exhausted the Python stack on deeply nested JSON, so a 600-level response exited `2` after the baseline was written. Human-only counters also ran on `--json`/`--format json` and the serve API. | `structural_diff`, `apply_ignores`, leaf-path counting, and ignored-path collection now use explicit stacks; `replay_request_detailed(include_stats=False)` skips counter work entirely, and `replay_request` (JSON CLI + serve API) uses it. | `tests.test_round4_fixes.DeepNestingTests.test_baseline_save_json_and_text_handle_600_levels`, `test_diff_files_and_json_output_handle_600_levels`, `test_serve_api_baseline_save_handles_600_levels` |
+| R4-P2a | MEDIUM | `fields compared` was the baseline leaf count (including ignored fields) and `ignored` used `max()` per side, so ignored-only comparisons claimed fields were compared and opposite-side ignores collapsed to one. | `fields compared` now counts distinct leaf paths across both after-ignore trees (a path on both sides counts once); `ignored` counts the union of ignored paths across both sides. README defines both terms. | `CounterAccuracyTests.test_ignored_only_comparison_reports_zero_fields_compared`, `test_added_only_comparison_counts_the_comparison_leaf`, `test_distinct_ignored_paths_on_opposite_sides_are_unioned`, `test_replay_reports_filtered_fields_compared` |
+| R4-P2b | MEDIUM | `1e400` parsed to `inf` and leaked `Infinity` into `--json` output (invalid strict JSON); `NaN`/`Infinity` literals were also accepted. | New `curldiff/jsonutil.py` shared by CLI, replay, and serve: `loads_strict` rejects NaN/Infinity literals and non-finite floats in files, baselines, responses, and request bodies; `dumps_strict` uses `allow_nan=False` on every JSON output. Both raise friendly `CurldiffError` (exit `2`, `unsupported non-finite number ...`). | `NonFiniteJsonTests.test_overflow_and_nan_literals_in_files_exit_two`, `test_non_finite_response_and_baseline_exit_two_before_saving`, `test_json_renderer_refuses_non_finite_values` |
+| R4-P2c | MEDIUM | Serve error hints hardcoded port `8765`, so a server on any other port told users the wrong API URL. | `_base_url` / `_serve_hint` / `_api_hint` / `_origin_hint` derive host and port from the bound server, bracket IPv6, and are used for Host, Origin, Content-Type, 404, and 400 rejections. Rejected POST bodies are drained first to avoid resetting the next connection. | `DynamicServeHintTests.test_content_type_hint_uses_the_actual_port`, `test_ipv6_hints_are_bracketed` |
+| Nit | LOW | Error diagnostics lacked the documented `✖` / `[x]` marker; missing-file `Try:` mixed prose with placeholders; no-args had no `Try:`; README claimed a summary panel for equal results; parse samples differed between README and AC-REPORT; Round 2/3 test counts were misattributed. | `_report_error` and argparse errors prefix the encoding-safe error marker while keeping `curldiff: ...`; missing-file hint is the bare runnable `curldiff diff baseline.json current.json`; no-args ends with `Try: curldiff --help`; README scopes the summary panel to differences and defines counters non-finite rejection; AC-REPORT parse command is shell-escaped; verification attributes 52 tests to `4351717` and 65 to `b5f5fa6`. | `GuidancePolishTests.test_errors_carry_icon_and_try_line_and_ascii_fallback`, `test_missing_file_try_line_is_a_runnable_command`, `test_docs_match_the_reviewed_behavior` |
+
 ## Deliberate limits (documented, not fixed)
 
 - **Arrays align by index only.** Inserting/removing in the middle of an array shifts subsequent indices; LCS alignment remains future work.
@@ -58,17 +70,22 @@ Reviewed base SHA: `2e2c3b008b8a3ecbe44f6e380fb123402c43adca` (code + tests + RE
 - **`-b/--cookie` treats its value as the `Cookie` header value.** Reading Netscape cookie-jar files is out of scope.
 - **`serve` has no authentication by design.** It binds loopback only and rejects non-loopback `Host`, cross-origin `Origin`, and non-JSON `POST` bodies; each rejection JSON includes a `hint` with a safe invocation.
 
+## Round 5 fix round — verification
+
+- `python -m unittest discover -s tests -v` → 94 tests, `OK`, exit `0` (36 pre-existing + 16 `tests/test_polish.py` + 13 `tests/test_review_fixes.py` + 14 `tests/test_ux_polish.py` + 15 `tests/test_round4_fixes.py`), run at pinned SHA `2fbbc8502b40e7cbb02698b994d2596e72abe5a6`.
+- Real fresh-venv acceptance transcript (600-level baseline save, filtered counters, non-finite file/response errors, encoding-safe marker, dynamic serve hints on a non-default port) captured in `docs/AC-REPORT.md` § "Round 5 — fix round 4 review findings".
+
 ## Round 4 UX polish — verification
 
-- `python -m unittest discover -s tests -v` → 79 tests, `OK`, exit `0` (36 pre-existing + 16 `tests/test_polish.py` + 13 `tests/test_review_fixes.py` + 14 `tests/test_ux_polish.py`), run at pinned SHA `1322a75f74fd4da56621357934236afc4b72b6ac`.
+- `python -m unittest discover -s tests -v` → 79 tests, `OK`, exit `0` (36 pre-existing + 16 `tests/test_polish.py` + 13 `tests/test_review_fixes.py` + 14 `tests/test_ux_polish.py`), run at the final Round 4 HEAD `1e8acf979454f1d1336b31e06f95a43ba20d4884` (code + tests at `1322a75`).
 - Real fresh-venv acceptance transcript (installed console script, local loopback fixture, colors via `set -o pipefail … | cat -v`, cp1252/ascii fallback, serve dashboard + security hints) captured in `docs/AC-REPORT.md` § "Round 4 — UX polish & professional visual feedback".
 
 ## Verification
 
-- `python -m unittest discover -s tests -v` → 65 tests at Round 3 (`4351717`/`b5f5fa6`); 79 tests at Round 4 (`1322a75`), `OK`, exit `0` (36 pre-existing + 16 `tests/test_polish.py` + 13 `tests/test_review_fixes.py` + 14 `tests/test_ux_polish.py`; captured in `docs/AC-REPORT.md`).
-- Black-box accept runs in a fresh venv against a local stdlib HTTP server: captured in `docs/AC-REPORT.md` § "Round 2 — black-box acceptance" (pinned to `4351717`) and § "Round 3 — fix round 2 (codex review findings)" (pinned to `b5f5fa6`).
+- `python -m unittest discover -s tests -v` → 52 tests at Round 2 (`4351717`), 65 at Round 3 (`b5f5fa6`), 79 at Round 4 (final HEAD `1e8acf9`; code `1322a75`), and 94 at Round 5 (`2fbbc85`), `OK`, exit `0` (36 pre-existing + 16 `tests/test_polish.py` + 13 `tests/test_review_fixes.py` + 14 `tests/test_ux_polish.py` + 15 `tests/test_round4_fixes.py`; captured in `docs/AC-REPORT.md`).
+- Black-box accept runs in a fresh venv against a local stdlib HTTP server: captured in `docs/AC-REPORT.md` § "Round 2 — black-box acceptance" (pinned to `4351717`), § "Round 3 — fix round 2 (codex review findings)" (pinned to `b5f5fa6`), § "Round 4 — UX polish & professional visual feedback" (final HEAD `1e8acf9`; code `1322a75`), and § "Round 5 — fix round 4 review findings" (pinned to `2fbbc85`).
 - Regression suite was also run against a `git archive` of `4351717`: 17 subtest failures across 8 tests in `tests/test_review_fixes.py`, confirming the new tests detect the reviewed defects.
 
 ## Open gaps
 
-None known at the pinned SHA. The heuristic/limits above are documented behavior, not defects. Round 4 keeps `--json` / `--format json` output pure and machine-parsable, keeps runtime stdlib-only, and never prints tracebacks.
+None known at the pinned SHA. The heuristic/limits above are documented behavior, not defects. Round 4 keeps `--json` / `--format json` output pure and machine-parsable, keeps runtime stdlib-only, and never prints tracebacks. Round 5 makes all JSON input/output strict about non-finite numbers and makes the machine paths skip human-only counter work.
