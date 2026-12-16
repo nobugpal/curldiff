@@ -191,6 +191,56 @@ class _Server6(_Server):
     address_family = socket.AF_INET6
 
 
+def _host_header_allowed(value):
+    if not value:
+        return False
+    host = value.strip().lower()
+    if host.startswith("["):
+        end = host.find("]")
+        if end == -1:
+            return False
+        name = host[1:end]
+        rest = host[end + 1:]
+        if name != "::1":
+            return False
+        if rest == "":
+            return True
+        if not rest.startswith(":"):
+            return False
+        port = rest[1:]
+    else:
+        if host.count(":") > 1:
+            return False
+        if ":" in host:
+            name, port = host.split(":", 1)
+        else:
+            name, port = host, None
+        if name not in ("127.0.0.1", "localhost"):
+            return False
+        if port is None:
+            return True
+    return bool(port) and port.isdigit() and 0 <= int(port) <= 65535
+
+
+def _origin_allowed(value, port):
+    if value is None:
+        return True
+    origin = value.strip().lower()
+    if not origin:
+        return False
+    return origin in {
+        "http://127.0.0.1:%d" % port,
+        "http://localhost:%d" % port,
+        "http://[::1]:%d" % port,
+    }
+
+
+def _is_json_content_type(value):
+    if not value:
+        return False
+    return value.split(";", 1)[0].strip().lower() == "application/json"
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "curldiff"
 
@@ -211,14 +261,26 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, "application/json; charset=utf-8", body)
 
     def do_GET(self):
+        if not _host_header_allowed(self.headers.get("Host")):
+            self._send_json(403, {"status": 2, "error": "forbidden host"})
+            return
         if urlparse(self.path).path == "/":
             self._send(200, "text/html; charset=utf-8", PAGE_HTML.encode("utf-8"))
         else:
             self._send_json(404, {"status": 2, "error": "not found"})
 
     def do_POST(self):
+        if not _host_header_allowed(self.headers.get("Host")):
+            self._send_json(403, {"status": 2, "error": "forbidden host"})
+            return
         if urlparse(self.path).path != "/api/replay":
             self._send_json(404, {"status": 2, "error": "not found"})
+            return
+        if not _origin_allowed(self.headers.get("Origin"), self.server.server_address[1]):
+            self._send_json(403, {"status": 2, "error": "forbidden origin"})
+            return
+        if not _is_json_content_type(self.headers.get("Content-Type")):
+            self._send_json(415, {"status": 2, "error": "Content-Type must be application/json"})
             return
 
         try:
