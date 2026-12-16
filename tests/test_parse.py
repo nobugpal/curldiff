@@ -104,6 +104,46 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(request["headers"], {"X-Token": "abc"})
         self.assertEqual(request["body"], '{"a":1}')
 
+    def test_get_flag_moves_data_to_query(self):
+        result = run_cli(["parse", "-c", "curl -G -d 'a=1' 'http://host/path'"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout),
+            {"method": "GET", "url": "http://host/path?a=1", "headers": {}, "body": ""},
+        )
+
+        result = run_cli(
+            ["parse", "-c", "curl --get -d 'a=1' --data 'b=2' 'http://host/path?existing=1'"]
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        request = json.loads(result.stdout)
+        self.assertEqual(request["method"], "GET")
+        self.assertEqual(request["url"], "http://host/path?existing=1&a=1&b=2")
+        self.assertEqual(request["body"], "")
+
+        result = run_cli(["parse", "-c", "curl -X POST -G -d 'a=1' 'http://host/path'"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        request = json.loads(result.stdout)
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["url"], "http://host/path?a=1")
+        self.assertEqual(request["body"], "")
+
+    def test_repeated_data_options_accumulate(self):
+        curl = (
+            "curl -d 'a=1' --data 'b=2' --data-raw 'c=3' --data-binary 'd=4' "
+            "'http://host/path'"
+        )
+        result = run_cli(["parse", "-c", curl])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        request = json.loads(result.stdout)
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["url"], "http://host/path")
+        self.assertEqual(request["body"], "a=1&b=2&c=3&d=4")
+
+        result = run_cli(["parse", "-c", "curl -d 'a=1' -d 'b=2' 'http://host/path'"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["body"], "a=1&b=2")
+
     def test_unparseable_input_exits_two(self):
         for curl in (
             "curl 'http://host/unclosed",

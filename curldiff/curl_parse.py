@@ -28,7 +28,6 @@ _BOOLEAN_FLAGS = {
     "-N", "--no-buffer",
     "-4", "--ipv4",
     "-6", "--ipv6",
-    "-G", "--get",
     "-q", "--disable",
     "-n", "--netrc",
     "--http1.0", "--http1.1", "--http2", "--http2-prior-knowledge",
@@ -112,6 +111,17 @@ def _set_header(headers, name, value):
     headers[name] = value
 
 
+def _append_query(url, data):
+    base, hash_mark, fragment = url.partition("#")
+    if "?" not in base:
+        base = "%s?%s" % (base, data)
+    elif base.endswith(("?", "&")):
+        base = base + data
+    else:
+        base = "%s&%s" % (base, data)
+    return base + hash_mark + fragment
+
+
 def parse_curl(command):
     """Return ``{method, url, headers, body}`` for a curl command string."""
     if not isinstance(command, str) or not command.strip():
@@ -130,8 +140,8 @@ def parse_curl(command):
     method = None
     url = None
     headers = {}
-    body = None
-    body_present = False
+    data_parts = []
+    get_mode = False
     compressed = False
     index = 0
 
@@ -170,8 +180,10 @@ def parse_curl(command):
             _set_header(headers, header_name, header_value)
         elif name in ("-d", "--data", "--data-raw", "--data-binary"):
             value, index = _next_value(tokens, index, inline, token)
-            body = value
-            body_present = True
+            data_parts.append(value)
+        elif name in ("-G", "--get"):
+            get_mode = True
+            index += 1
         elif name == "--compressed":
             compressed = True
             index += 1
@@ -208,8 +220,15 @@ def parse_curl(command):
     if not url:
         raise ParseError("no URL found in curl command")
 
+    data = "&".join(data_parts) if data_parts else None
+    if get_mode and data:
+        url = _append_query(url, data)
+
     if method is None:
-        method = "POST" if body_present else "GET"
+        if get_mode:
+            method = "GET"
+        else:
+            method = "POST" if data_parts else "GET"
 
     if compressed and not any(key.lower() == "accept-encoding" for key in headers):
         headers["Accept-Encoding"] = "gzip, deflate"
@@ -218,5 +237,5 @@ def parse_curl(command):
         "method": method,
         "url": url,
         "headers": headers,
-        "body": body if body_present else "",
+        "body": "" if get_mode else (data if data is not None else ""),
     }
