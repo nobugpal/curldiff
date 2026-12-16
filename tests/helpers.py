@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -20,11 +21,14 @@ def cli_env():
     return env
 
 
-def run_cli(args, cwd=None, timeout=30):
+def run_cli(args, cwd=None, timeout=30, env=None):
+    merged = cli_env()
+    if env:
+        merged.update(env)
     return subprocess.run(
         [sys.executable, "-m", "curldiff"] + list(args),
         cwd=str(cwd or ROOT),
-        env=cli_env(),
+        env=merged,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -42,6 +46,8 @@ def free_port():
 class _FixtureHandler(BaseHTTPRequestHandler):
     def _handle(self):
         owner = self.server.owner
+        if owner.delay:
+            time.sleep(owner.delay)
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
         owner.requests.append({
@@ -73,11 +79,12 @@ class _FixtureHandler(BaseHTTPRequestHandler):
 class FixtureServer:
     """Tiny loopback JSON server used by replay and serve tests."""
 
-    def __init__(self, payload=None, status=200, raw_body=None, headers=None):
+    def __init__(self, payload=None, status=200, raw_body=None, headers=None, delay=0):
         self.payload = {"ok": True} if payload is None else payload
         self.status = status
         self.raw_body = raw_body
         self.headers = dict(headers or {})
+        self.delay = delay
         self.requests = []
         self._httpd = None
         self._thread = None
