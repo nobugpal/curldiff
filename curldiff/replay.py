@@ -93,14 +93,14 @@ def _decode_body(raw, headers):
 
 def _fetch_json(request_spec, timeout):
     body = request_spec["body"]
-    data = body.encode("utf-8") if body != "" else None
-    request = urllib.request.Request(
-        request_spec["url"],
-        data=data,
-        headers=request_spec["headers"],
-        method=request_spec["method"],
-    )
     try:
+        data = body.encode("utf-8") if body != "" else None
+        request = urllib.request.Request(
+            request_spec["url"],
+            data=data,
+            headers=request_spec["headers"],
+            method=request_spec["method"],
+        )
         response = urllib.request.urlopen(request, timeout=timeout)
     except urllib.error.HTTPError as exc:
         # An HTTP error can still carry a JSON body worth diffing.
