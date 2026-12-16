@@ -249,3 +249,227 @@ Ran 3 tests in 2.838s
 
 OK
 ```
+
+## Round 2 — black-box acceptance
+
+Captured on branch `feature/polish` using the installed `curldiff` console script from a fresh venv.
+
+- Python: `3.12.10`
+- Platform: `Windows-10-10.0.19045-SP0`
+- pip index: `https://pypi.tuna.tsinghua.edu.cn/simple` (pip's configured index on this machine)
+- Temp venv: `%TEMP%\curldiff-venv` (removed after capture)
+- Fixture: stdlib `http.server.ThreadingHTTPServer` bound to `127.0.0.1:<free port>`; returns JSON read from a state file (rewritten between replays), plus `/api/html` (non-JSON body) and `/api/slow` (sleeps 2s). Server script/state under `%TEMP%\curldiff-ac` (removed after capture).
+
+### R2.1 — Fresh venv + `pip install .`
+
+Commands:
+
+```sh
+python -m venv "$TEMP/curldiff-venv"
+"$TEMP/curldiff-venv/Scripts/python.exe" --version
+"$TEMP/curldiff-venv/Scripts/python.exe" -m pip install .
+```
+
+Exit code: `0` (venv creation, pip install)
+
+Captured output:
+
+```text
+Python 3.12.10
+Looking in indexes: https://pypi.tuna.tsinghua.edu.cn/simple
+Processing e:\orcaworkspaces\curldiff\curldiff-polish
+  Installing build dependencies: started
+  Installing build dependencies: finished with status 'done'
+  Getting requirements to build wheel: started
+  Getting requirements to build wheel: finished with status 'done'
+  Preparing metadata (pyproject.toml): started
+  Preparing metadata (pyproject.toml): finished with status 'done'
+Building wheels for collected packages: curldiff
+  Building wheel for curldiff (pyproject.toml): started
+  Building wheel for curldiff (pyproject.toml): finished with status 'done'
+  Created wheel for curldiff: filename=curldiff-0.1.0-py3-none-any.whl size=19885 sha256=bc8df0e33a09e156e7e67d6391b7510004c52af51124893144608627ed49b205
+  Stored in directory: c:\users\admin\appdata\local\pip\cache\wheels\cb\3c\e5\4ae71d635b916501136494c923c569cb119b37ed9257e2350b
+Successfully built curldiff
+Installing collected packages: curldiff
+Successfully installed curldiff-0.1.0
+```
+
+Installed console script on `PATH` (`%TEMP%\curldiff-venv\Scripts` prepended) and version check:
+
+```text
+$ command -v curldiff
+\Users\admin\AppData\Local\Temp/curldiff-venv/Scripts/curldiff
+[exit code: 0]
+
+$ curldiff --version
+curldiff 0.1.0
+[exit code: 0]
+```
+
+### R2.2 — Replay: baseline saved → structured diff → `--save` → `--ignore`
+
+Baseline response (state file):
+
+```json
+{"user": {"id": 7, "name": "Ada"}, "timestamp": "2026-01-01T00:00:00Z", "active": true, "roles": ["admin"]}
+```
+
+```text
+$ curldiff replay -c "curl http://127.0.0.1:49973/api/user" --label demo
+baseline saved
+[exit code: 0]
+
+$ cat .curldiff/baselines/demo.json
+{
+  "meta": {
+    "label": "demo",
+    "method": "GET",
+    "url": "http://127.0.0.1:49973/api/user",
+    "saved_at": "2026-12-16T10:31:21Z",
+    "http_status": 200,
+    "content_type": "application/json"
+  },
+  "body": {
+    "user": {
+      "id": 7,
+      "name": "Ada"
+    },
+    "timestamp": "2026-01-01T00:00:00Z",
+    "active": true,
+    "roles": [
+      "admin"
+    ]
+  }
+}
+```
+
+Server response changed (`name` value, field added, field removed, field type changed, `timestamp` bumped):
+
+```json
+{"user": {"id": 7, "name": "Grace"}, "timestamp": "2026-01-02T00:00:00Z", "active": "yes", "email": "grace@example.com"}
+```
+
+```text
+$ curldiff replay -c "curl http://127.0.0.1:49973/api/user" --label demo
+type_changed active: boolean -> string
+added email: "grace@example.com"
+removed roles: ["admin"]
+value_changed timestamp: "2026-01-01T00:00:00Z" -> "2026-01-02T00:00:00Z"
+value_changed user.name: "Ada" -> "Grace"
+[exit code: 1]
+```
+
+Colored terminal output (`--color`, ANSI escapes shown with `cat -v`):
+
+```text
+$ curldiff replay -c "curl http://127.0.0.1:49973/api/user" --label demo --color | cat -v
+^[[33mtype_changed active: boolean -> string^[[0m
+^[[32madded email: "grace@example.com"^[[0m
+^[[31mremoved roles: ["admin"]^[[0m
+^[[33mvalue_changed timestamp: "2026-01-01T00:00:00Z" -> "2026-01-02T00:00:00Z"^[[0m
+^[[33mvalue_changed user.name: "Ada" -> "Grace"^[[0m
+[exit code: 1]
+```
+
+Piped plain output and `NO_COLOR=1` carry no escape sequences (verified with `cat -v`); TTY auto-coloring is covered by `tests.test_polish.ColorTests.test_cli_tty_output_is_colored_automatically`.
+
+Structured JSON output:
+
+```text
+$ curldiff replay -c "curl http://127.0.0.1:49973/api/user" --label demo --json
+{
+  "status": 1,
+  "diff": [
+    {"type": "type_changed", "path": "active", "from_type": "boolean", "to_type": "string"},
+    {"type": "added", "path": "email", "value": "grace@example.com"},
+    {"type": "removed", "path": "roles", "value": ["admin"]},
+    {"type": "value_changed", "path": "timestamp", "from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"},
+    {"type": "value_changed", "path": "user.name", "from": "Ada", "to": "Grace"}
+  ]
+}
+[exit code: 1]
+```
+
+Accept the new response with `--save`, then change only `timestamp` and replay with `--ignore timestamp`:
+
+```text
+$ curldiff replay -c "curl http://127.0.0.1:49973/api/user" --label demo --save
+baseline saved
+[exit code: 0]
+
+$ curldiff replay -c "curl http://127.0.0.1:49973/api/user" --label demo
+value_changed timestamp: "2026-01-02T00:00:00Z" -> "2026-01-03T00:00:00Z"
+[exit code: 1]
+
+$ curldiff replay -c "curl http://127.0.0.1:49973/api/user" --label demo --ignore timestamp
+no differences
+[exit code: 0]
+```
+
+### R2.3 — Local `serve` UI
+
+```text
+$ curldiff serve --host 127.0.0.1 --port 49977
+curldiff serve listening on http://127.0.0.1:49977
+
+$ curl -s -o page.html -w '%{http_code} %{content_type}\n' http://127.0.0.1:49977/
+200 text/html; charset=utf-8
+page has textarea: 1  has Replay button: 1  has ignore input: 1  has save checkbox: 1
+
+$ curl -s http://127.0.0.1:49977/api/replay \
+    -H 'Content-Type: application/json' \
+    -d '{"curl":"curl http://127.0.0.1:49974/api/user","save":false}'
+{"status": 0, "baseline_saved": true, "label": "get-http-127-0-0-1-49974-api-user", "path": ".curldiff\\baselines\\get-http-127-0-0-1-49974-api-user.json"}
+
+# fixture payload changed from {"service": "curldiff", "count": 1} to count: 2
+$ curl -s http://127.0.0.1:49977/api/replay \
+    -H 'Content-Type: application/json' \
+    -d '{"curl":"curl http://127.0.0.1:49974/api/user"}'
+{"status": 1, "diff": [{"type": "value_changed", "path": "count", "from": 1, "to": 2}]}
+```
+
+### R2.4 — Friendly errors (exit 2, one line, no traceback)
+
+```text
+$ curldiff replay -c "curl http://127.0.0.1:49973/api/html" --label html
+curldiff: response is not valid JSON: Expecting value: line 1 column 1 (char 0)
+[exit code: 2]
+
+$ curldiff replay -c "curl http://127.0.0.1:<closed-port>/api/user" --label refused --timeout 10
+curldiff: request failed: [WinError 10061] 由于目标计算机积极拒绝，无法连接。
+[exit code: 2]
+
+$ curldiff replay -c "curl http://127.0.0.1:49973/api/slow" --label slow --timeout 0.5
+curldiff: request failed: timed out
+[exit code: 2]
+```
+
+### R2.5 — Cleanup
+
+Temporary venv `%TEMP%\curldiff-venv`, fixture directory `%TEMP%\curldiff-ac`, and all loopback servers were terminated/removed after capture.
+
+### R2.6 — Unit suite
+
+Command:
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+Exit code: `0`
+
+Captured summary:
+
+```text
+test_version_flag (test_polish.CliUxTests.test_version_flag) ... ok
+...
+test_replay_api_rejects_non_json_cross_origin_and_bad_host (test_serve.ServeTests.test_replay_api_rejects_non_json_cross_origin_and_bad_host) ... ok
+test_serve_page_and_replay_api (test_serve.ServeTests.test_serve_page_and_replay_api) ... ok
+
+----------------------------------------------------------------------
+Ran 52 tests in 28.453s
+
+OK
+```
+
+(36 pre-existing tests + 16 new tests in `tests/test_polish.py`.)

@@ -1,80 +1,175 @@
 # curldiff
 
-**Re-run the same `curl`. See exactly which JSON fields changed.**
+**No login. No cloud. Zero collection setup.** Replay a `curl` command and see exactly which JSON fields changed.
 
-No login. No cloud. Zero collection setup.
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Zero runtime dependencies](https://img.shields.io/badge/dependencies-zero-2ea44f)](#commands)
+[![Tests: unittest](https://img.shields.io/badge/tests-unittest-2ea44f)](#development)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-`curldiff` parses a `curl` command, replays it against your local backend, and structurally diffs the JSON response against the saved baseline. Python 3.9+, standard library only at runtime.
+`curldiff` parses a `curl` command, replays it against your local backend, and structurally diffs the JSON response against a saved baseline. Python 3.9+, standard library only at runtime.
 
-## 3-second quickstart
+## Why curldiff?
+
+| | Postman | Bruno | curl + jq | **curldiff** |
+| --- | --- | --- | --- | --- |
+| Setup | Install app, sign in | Install app | Already have `curl` | `pip install .` (Python 3.9+, stdlib) |
+| Login / cloud | Account, cloud sync | Local-first desktop app | None | **None** |
+| Collection project | Yes, collections/workspaces | Yes, `.bru` collection files | No | **No** — paste the `curl` you already have |
+| Replay + structural diff | Via scripts/tests | Via scripts/tests | Hand-written `jq` / `diff` | **Built in** — typed JSON diff vs saved baseline |
+| CI exit codes | Via Newman | Via CLI scripts | You write them | **`0` same / `1` diff / `2` error** |
+| Runtime footprint | Electron app | Desktop app | Shell + jq | Single Python package, zero runtime deps |
+
+## How it works
+
+```mermaid
+graph LR
+    A["Paste curl command"] --> B["curldiff parse<br/>curl → method, url, headers, body"]
+    B --> C["curldiff replay<br/>send HTTP request"]
+    C --> D{"Baseline exists?"}
+    D -- "no / --save" --> E["Save .curldiff/baselines/label.json"]
+    E --> F["exit 0 — baseline saved"]
+    D -- "yes" --> G["Structural JSON diff<br/>added / removed / type_changed / value_changed"]
+    G --> H{"Any differences?"}
+    H -- "no" --> I["exit 0 — no differences"]
+    H -- "yes" --> J["Colorized diff on stdout<br/>exit 1"]
+    G -. "parse / network / non-JSON error" .-> K["curldiff: message on stderr<br/>exit 2"]
+```
+
+## 3-step quickstart
 
 ```sh
-pipx install curldiff
+# 0. Install from a checkout (Python 3.9+; stdlib only)
+python -m venv .venv
+. .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install .
+# No install? `python -m curldiff ...` works from the repo root.
 
-# 1. First run saves a baseline and exits 0.
+# 1. First replay saves a baseline and exits 0
 curldiff replay -c "curl 'http://localhost:3000/api/users/1'"
+# baseline saved
 
-# 2. Change backend code, restart, and run the same command again.
+# 2. Change backend code, restart, run the same command again
 curldiff replay -c "curl 'http://localhost:3000/api/users/1'"
 # value_changed user.name: "Ada" -> "Grace"     (exit 1)
 
-# 3. Accept the new response as the baseline.
+# 3. Accept the new response as the baseline (resets it)
 curldiff replay -c "curl 'http://localhost:3000/api/users/1'" --save
+# baseline saved
 ```
 
-No install needed: `python -m curldiff ...` works from a checkout.
+## Real terminal output
 
-## Worked example
+`curldiff diff before.json after.json --color` (four entry types, semantic ANSI colors: green = added, red = removed, yellow = changed / type_changed):
+
+```ansi
+[33mtype_changed active: boolean -> string[0m
+[32madded email: "grace@example.com"[0m
+[31mremoved roles: ["admin"][0m
+[33mvalue_changed timestamp: "2026-01-01T00:00:00Z" -> "2026-01-02T00:00:00Z"[0m
+[33mvalue_changed user.name: "Ada" -> "Grace"[0m
+```
+
+- Colors turn on automatically when stdout is a TTY.
+- `--color` forces ANSI colors (handy for demos/CI logs); `--no-color` or `NO_COLOR=1` disables them.
+- Piped output is plain text; JSON output is never colored.
+- Entries are sorted by `path`, so output is deterministic.
+
+## For AI Agents
+
+`curldiff` is designed as a regression loop you can run without a browser or account: edit backend code, replay the same `curl`, branch on the exit code.
+
+### Exit-code contract
+
+| Exit code | Meaning | stdout | stderr |
+| --- | --- | --- | --- |
+| `0` | Baseline saved, or no differences | `baseline saved` / `no differences` / JSON | — |
+| `1` | Structural differences found | text diff or JSON | — |
+| `2` | Usage, curl parse, network/timeout, non-JSON, or file error | — | one line: `curldiff: <message>` |
+
+### `--json` output shapes
+
+Every command accepts `--json` (`replay`/`diff` also accept `--format json`).
+
+`curldiff replay -c '<curl>' --label demo --json` — baseline saved on first run:
+
+```json
+{
+  "status": 0,
+  "baseline_saved": true,
+  "label": "demo",
+  "path": ".curldiff/baselines/demo.json"
+}
+```
+
+(The `path` uses the OS-native separator; on Windows it is `.curldiff\baselines\demo.json`.)
+
+`curldiff replay -c '<curl>' --label demo --json` — baseline exists:
+
+```json
+{
+  "status": 1,
+  "diff": [
+    {"type": "type_changed", "path": "active", "from_type": "boolean", "to_type": "string"},
+    {"type": "added", "path": "email", "value": "grace@example.com"},
+    {"type": "removed", "path": "roles", "value": ["admin"]},
+    {"type": "value_changed", "path": "user.name", "from": "Ada", "to": "Grace"}
+  ]
+}
+```
+
+`status` equals the process exit code (`0` or `1`). `diff` is `[]` when there are no differences.
+
+`curldiff diff before.json after.json --json` — a bare JSON **array** of diff entries (exit `1` when non-empty, `0` with `[]` when equal):
+
+| `type` | Fields | Meaning |
+| --- | --- | --- |
+| `added` | `path`, `value` | Key exists only in the current response |
+| `removed` | `path`, `value` | Key exists only in the baseline |
+| `type_changed` | `path`, `from_type`, `to_type` | Same key, different JSON type |
+| `value_changed` | `path`, `from`, `to` | Same type, different value |
+
+JSON type names: `null`, `boolean`, `number`, `string`, `array`, `object`. Paths look like `data.items[0].id` (root is `""`). Arrays compare index by index.
+
+`curldiff parse -c '<curl>' --json` — parsed request:
+
+```json
+{"method": "GET", "url": "http://localhost:3000/api/users/1", "headers": {}, "body": ""}
+```
+
+### Copy-paste regression loop
 
 ```sh
-# Parse a curl command into {method, url, headers, body}.
-$ curldiff parse -c 'curl -X POST "http://localhost:3000/api/users" -H "Content-Type: application/json" -d "{\"name\":\"Ada\"}"'
-{
-  "method": "POST",
-  "url": "http://localhost:3000/api/users",
-  "headers": {
-    "Content-Type": "application/json"
-  },
-  "body": "{\"name\":\"Ada\"}"
-}
+CURL="curl 'http://localhost:3000/api/users/1'"
 
-# First replay saves .curldiff/baselines/<slug>.json and exits 0.
-$ curldiff replay -c "curl 'http://localhost:3000/api/users/1'"
-baseline saved
+out=$(curldiff replay -c "$CURL" --ignore timestamp --json 2>curldiff.err)
+code=$?
 
-# Suppose the baseline response was:
-#   {"user": {"id": 7, "name": "Ada"}, "timestamp": "2026-01-01T00:00:00Z"}
-# and the backend now returns "Grace" with a new timestamp.
-$ curldiff replay -c "curl 'http://localhost:3000/api/users/1'" --ignore timestamp
-value_changed user.name: "Ada" -> "Grace"
-$ echo $?
-1
-
-# You can also diff two response files directly.
-$ curldiff diff old.json new.json --ignore data.request_id --format json
-[
-  {
-    "type": "value_changed",
-    "path": "user.name",
-    "from": "Ada",
-    "to": "Grace"
-  }
-]
-$ echo $?
-1
+if [ "$code" -eq 0 ]; then
+  echo "OK: baseline saved or response unchanged"
+elif [ "$code" -eq 1 ]; then
+  echo "API response changed:"
+  printf '%s\n' "$out"
+  # optionally: printf '%s' "$out" | python -c 'import json,sys; print([e["path"] for e in json.load(sys.stdin)["diff"]])'
+else
+  echo "curldiff error: $(cat curldiff.err)" >&2
+fi
+exit "$code"
 ```
+
+Use `--ignore timestamp,request_id` to drop dynamic fields before diffing; use `--save` to accept the current response as the new baseline. To inspect `diff` output for two files instead, run `curldiff diff baseline.json current.json --json`.
 
 ## Commands
 
-### `curldiff parse -c '<curl>' [--json]`
+### `curldiff parse -c '<curl>' [--json] [--color | --no-color]`
 
-Parses `curl` into `{method, url, headers, body}` as JSON.
+Parses `curl` into `{method, url, headers, body}` as JSON (always JSON; `--json` is accepted for symmetry).
 
-Supported options: `-X/--request`, repeatable `-H/--header "Name: value"`, `-d/--data/--data-raw/--data-binary`, `-G/--get`, `--compressed`, `-u/--user user:pass` (becomes `Authorization: Basic ...`), `--url`, and a bare URL. Single and double quotes are handled. Unknown options that take a value have the value skipped rather than crashing.
+Supported options: `-X/--request`, repeatable `-H/--header "Name: value"`, `-d/--data/--data-raw/--data-binary`, `-G/--get`, `--compressed`, `-u/--user user:pass` (becomes `Authorization: Basic ...`), `-A/--user-agent`, `-e/--referer`, `-b/--cookie` (becomes a `Cookie` header, repeated values joined with `; `), `--url`, and a bare URL. `-L/--location`, `-k/--insecure`, `-s/--silent`, `-m/--max-time`, `--connect-timeout`, and other common curl flags are accepted without crashing; unknown options that take a value are skipped rather than breaking parsing. Single and double quotes are handled.
 
-The method defaults to `GET`, or `POST` when data is present without `-X`. Repeated data options are joined with `&` in order, as curl does. With `-G/--get`, data moves into the URL query string (also joined with `&`, appending to any existing query), the body is empty, and the method is `GET` unless `-X` overrides it. `body` is `""` when no data was supplied.
+The method defaults to `GET`, or `POST` when data is present without `-X`. Repeated data options are joined with `&` in order, as curl does. With `-G/--get`, data moves into the URL query string (also joined with `&`, appending to any existing query), the body is empty, and the method is `GET` unless `-X` overrides it. `body` is `""` when no data was supplied. Redirects are followed by default (standard `urllib` behavior).
 
-### `curldiff replay -c '<curl>' [--label L] [--ignore f1,f2] [--save] [--timeout S] [--format text|json]`
+### `curldiff replay -c '<curl>' [--label L] [--ignore f1,f2] [--save] [--timeout S] [--format text|json] [--json] [--color | --no-color]`
 
 Executes the request and stores baselines in `.curldiff/baselines/<label>.json` (relative to the current directory). The default label is a slug of `METHOD url`; explicit labels may contain letters, digits, `.`, `_`, and `-`.
 
@@ -82,19 +177,20 @@ Executes the request and stores baselines in `.curldiff/baselines/<label>.json` 
 - Baseline exists: prints the structural diff (exit `0` if identical, `1` if different).
 - `--save`: overwrites the baseline with the current response (exit `0`).
 - `--timeout S`: request timeout in seconds (default `30`).
-- `--format json`: prints `{"status": 0|1, "diff": [...]}` (or `{"status": 0, "baseline_saved": true, "label": ..., "path": ...}`).
-- Parse, network, timeout, non-JSON response, or invalid-argument errors exit `2`.
+- `--format json` / `--json`: prints `{"status": 0|1, "diff": [...]}` (or `{"status": 0, "baseline_saved": true, "label": ..., "path": ...}`).
+- Text output is colored on a TTY; `--color` forces colors, `--no-color` or `NO_COLOR=1` disables them.
+- Parse, network, timeout, non-JSON response, or invalid-argument errors print one line `curldiff: ...` to stderr and exit `2`.
 - Response bodies are capped at 10 MiB raw and 10 MiB decompressed; larger responses exit `2`.
 
 Baseline files contain the parsed response under `body` and request metadata (`label`, `method`, `url`, `saved_at`, `http_status`, `content_type`) under `meta`.
 
-### `curldiff diff A.json B.json [--ignore ...] [--format text|json]`
+### `curldiff diff A.json B.json [--ignore ...] [--format text|json] [--json] [--color | --no-color]`
 
-Structurally diffs two parsed JSON files. Exit `0` when equal after ignores, `1` when different, `2` on read/parse error. `--format json` prints the diff entry array.
+Structurally diffs two parsed JSON files. Exit `0` when equal after ignores, `1` when different, `2` on read/parse error. `--format json` / `--json` prints the diff entry array. Text output follows the same color rules as `replay`.
 
 ### `curldiff serve [--host 127.0.0.1] [--port 8765]`
 
-Starts a loopback-only single-page UI: paste a curl command, click **Replay**, and inspect a side-by-side panel (green = added, red = removed, yellow = changed). Non-loopback hosts are refused. Requests to `/api/replay` must use `Content-Type: application/json` (otherwise `415`), must have no `Origin` or a same-origin loopback `Origin` (otherwise `403`), and must carry a loopback `Host` header (otherwise `403`).
+Starts a loopback-only single-page UI: paste a curl command, optionally set ignore fields and **Overwrite baseline**, click **Replay**, and inspect a side-by-side panel (green = added, red = removed, yellow = changed). Non-loopback hosts are refused. Requests to `/api/replay` must use `Content-Type: application/json` (otherwise `415`), must have no `Origin` or a same-origin loopback `Origin` (otherwise `403`), and must carry a loopback `Host` header (otherwise `403`).
 
 - `GET /` returns the HTML page.
 - `POST /api/replay` accepts JSON `{"curl": "...", "ignore": "...", "save": false}` and returns JSON with a numeric `status` (the exit code) plus either `diff`, `baseline_saved`, or `error`:
@@ -106,21 +202,6 @@ curl -s http://127.0.0.1:8765/api/replay \
 # {"status": 1, "diff": [{"type": "value_changed", "path": "user.name", "from": "Ada", "to": "Grace"}]}
 ```
 
-## Diff semantics
-
-JSON objects compare key by key; arrays compare index by index. Entries are sorted by `path`.
-
-| Entry type | When | Fields |
-| --- | --- | --- |
-| `added` | Key exists only in B | `path`, `value` |
-| `removed` | Key exists only in A | `path`, `value` |
-| `type_changed` | Same key, different JSON type | `path`, `from_type`, `to_type` |
-| `value_changed` | Same type, different scalar/value | `path`, `from`, `to` |
-
-Type names are `null`, `boolean`, `number`, `string`, `array`, and `object`. Paths look like `data.items[0].id`; the root path is `""`.
-
-Arrays are aligned by index only. LCS/sequence alignment is future work: inserting an item at the start of an array shifts every following index and shows up as index-wise changes.
-
 ## `--ignore`
 
 `--ignore` takes a comma-separated list:
@@ -130,21 +211,13 @@ Arrays are aligned by index only. LCS/sequence alignment is future work: inserti
 
 Ignored fields are removed from both sides before comparison.
 
-## Exit codes
-
-| Code | Meaning |
-| --- | --- |
-| `0` | Success: baseline saved, or no differences |
-| `1` | Structural differences found |
-| `2` | Usage, curl parse, file read/parse, or request error |
-
 ## Development
 
 ```sh
 python -m unittest discover -s tests -v
 ```
 
-See [`docs/AC-REPORT.md`](docs/AC-REPORT.md) for captured acceptance-test runs.
+See [`docs/AC-REPORT.md`](docs/AC-REPORT.md) for captured acceptance-test runs and [`docs/DESIGN-REVIEW.md`](docs/DESIGN-REVIEW.md) for the design review.
 
 ## License
 
