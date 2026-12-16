@@ -152,24 +152,37 @@ def _dump(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=True)
 
 
-def _format_entry(entry):
+ANSI_RESET = "\x1b[0m"
+_TYPE_COLORS = {
+    "added": "\x1b[32m",       # green
+    "removed": "\x1b[31m",     # red
+    "type_changed": "\x1b[33m",  # yellow
+    "value_changed": "\x1b[33m",  # yellow
+}
+
+
+def _format_entry(entry, color=False):
     kind = entry["type"]
     path = entry["path"] or "$"
     if kind == "added":
-        return "added %s: %s" % (path, _dump(entry["value"]))
-    if kind == "removed":
-        return "removed %s: %s" % (path, _dump(entry["value"]))
-    if kind == "type_changed":
-        return "type_changed %s: %s -> %s" % (path, entry["from_type"], entry["to_type"])
-    if kind == "value_changed":
-        return "value_changed %s: %s -> %s" % (path, _dump(entry["from"]), _dump(entry["to"]))
-    return _dump(entry)
+        line = "added %s: %s" % (path, _dump(entry["value"]))
+    elif kind == "removed":
+        line = "removed %s: %s" % (path, _dump(entry["value"]))
+    elif kind == "type_changed":
+        line = "type_changed %s: %s -> %s" % (path, entry["from_type"], entry["to_type"])
+    elif kind == "value_changed":
+        line = "value_changed %s: %s -> %s" % (path, _dump(entry["from"]), _dump(entry["to"]))
+    else:
+        line = _dump(entry)
+    if color and kind in _TYPE_COLORS:
+        return "%s%s%s" % (_TYPE_COLORS[kind], line, ANSI_RESET)
+    return line
 
 
-def render_diff(entries, output_format="text"):
+def render_diff(entries, output_format="text", color=False):
     """Render diff entries as either text lines or a JSON array."""
     if output_format == "json":
         return json.dumps(entries, indent=2)
     if not entries:
         return "no differences"
-    return "\n".join(_format_entry(entry) for entry in entries)
+    return "\n".join(_format_entry(entry, color=color) for entry in entries)
