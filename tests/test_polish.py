@@ -134,8 +134,10 @@ class FriendlyErrorTests(unittest.TestCase):
                     cwd=directory,
                 )
         self.assertEqual(result.returncode, 2)
-        self.assertTrue(result.stderr.startswith("curldiff: "), result.stderr)
-        self.assertEqual(len(result.stderr.strip().splitlines()), 1)
+        lines = result.stderr.strip().splitlines()
+        self.assertEqual(len(lines), 2, result.stderr)
+        self.assertTrue(lines[0].startswith("curldiff: "), result.stderr)
+        self.assertTrue(lines[1].startswith("Try: "), result.stderr)
         self.assertIn("not valid JSON", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
@@ -149,8 +151,10 @@ class FriendlyErrorTests(unittest.TestCase):
                 cwd=directory,
             )
         self.assertEqual(result.returncode, 2)
-        self.assertTrue(result.stderr.startswith("curldiff: "), result.stderr)
-        self.assertEqual(len(result.stderr.strip().splitlines()), 1)
+        lines = result.stderr.strip().splitlines()
+        self.assertEqual(len(lines), 2, result.stderr)
+        self.assertTrue(lines[0].startswith("curldiff: "), result.stderr)
+        self.assertTrue(lines[1].startswith("Try: "), result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
     def test_timeout_is_friendly_exit_two(self):
@@ -161,8 +165,10 @@ class FriendlyErrorTests(unittest.TestCase):
                     cwd=directory,
                 )
         self.assertEqual(result.returncode, 2)
-        self.assertTrue(result.stderr.startswith("curldiff: "), result.stderr)
-        self.assertEqual(len(result.stderr.strip().splitlines()), 1)
+        lines = result.stderr.strip().splitlines()
+        self.assertEqual(len(lines), 2, result.stderr)
+        self.assertTrue(lines[0].startswith("curldiff: "), result.stderr)
+        self.assertTrue(lines[1].startswith("Try: "), result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
 
@@ -191,10 +197,10 @@ class ColorTests(unittest.TestCase):
         self.assertEqual(
             lines,
             [
-                "\x1b[32madded added: \"new\"\x1b[0m",
-                "\x1b[31mremoved removed: \"old\"\x1b[0m",
-                "\x1b[33mtype_changed typed: number -> string\x1b[0m",
-                "\x1b[33mvalue_changed value: \"before\" -> \"after\"\x1b[0m",
+                "  \x1b[32m✚ added added: \"new\"\x1b[0m",
+                "  \x1b[31m✖ removed removed: \"old\"\x1b[0m",
+                "  \x1b[33m! type_changed typed: number -> string\x1b[0m",
+                "  \x1b[33m~ value_changed value: \"before\" -> \"after\"\x1b[0m",
             ],
         )
 
@@ -232,8 +238,8 @@ class ColorTests(unittest.TestCase):
 
             forced = run_cli(["diff", str(first), str(second), "--color"], env={"NO_COLOR": "1"})
             self.assertEqual(forced.returncode, 1, forced.stderr)
-            self.assertIn("\x1b[32madded added", forced.stdout)
-            self.assertIn("\x1b[31mremoved removed", forced.stdout)
+            self.assertIn("\x1b[32m✚ added added", forced.stdout)
+            self.assertIn("\x1b[31m✖ removed removed", forced.stdout)
 
             conflict = run_cli(["diff", str(first), str(second), "--color", "--no-color"])
             self.assertEqual(conflict.returncode, 2)
@@ -247,8 +253,8 @@ class ColorTests(unittest.TestCase):
                 with mock.patch.object(sys, "stdout", buffer):
                     code = cli.main(["diff", str(first), str(second)])
             self.assertEqual(code, 1)
-            self.assertIn("\x1b[32madded added", buffer.getvalue())
-            self.assertIn("\x1b[31mremoved removed", buffer.getvalue())
+            self.assertIn("\x1b[32m✚ added added", buffer.getvalue())
+            self.assertIn("\x1b[31m✖ removed removed", buffer.getvalue())
 
 
 if __name__ == "__main__":

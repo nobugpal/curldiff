@@ -12,6 +12,11 @@ from .errors import CurldiffError
 class ParseError(CurldiffError):
     """The curl command line could not be turned into a request."""
 
+    DEFAULT_HINT = "curldiff parse -c \"curl 'http://localhost:3000/api/users/1'\""
+
+    def __init__(self, message, hint=None):
+        super().__init__(message, hint or self.DEFAULT_HINT)
+
 
 # Flags that do not consume the following token.  This list only needs to be
 # good enough to keep common, harmless curl flags from swallowing a URL.

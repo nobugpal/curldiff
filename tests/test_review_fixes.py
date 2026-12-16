@@ -32,8 +32,10 @@ class TimeoutValidationTests(unittest.TestCase):
                         cwd=directory,
                     )
                     self.assertEqual(result.returncode, 2, result.stderr)
-                    self.assertTrue(result.stderr.startswith("curldiff: "), result.stderr)
-                    self.assertEqual(len(result.stderr.strip().splitlines()), 1)
+                    lines = result.stderr.strip().splitlines()
+                    self.assertEqual(len(lines), 2, result.stderr)
+                    self.assertTrue(lines[0].startswith("curldiff: "), result.stderr)
+                    self.assertTrue(lines[1].startswith("Try: "), result.stderr)
                     self.assertNotIn("Traceback", result.stderr)
             self.assertFalse((Path(directory) / ".curldiff").exists())
 
@@ -61,7 +63,10 @@ class EscapeInjectionTests(unittest.TestCase):
                     self.assertNotIn("\x1b", result.stdout)
                     self.assertIn("key\\x1b[31m", result.stdout)
                     self.assertIn("line\\nbreak", result.stdout)
-                    self.assertEqual(len(result.stdout.splitlines()), 2)
+                    lines = result.stdout.splitlines()
+                    self.assertEqual(len(lines), 4, result.stdout)
+                    self.assertIn("2 differences", lines[0])
+                    self.assertIn("summary:", lines[-1])
                     self.assertIn("old\\u001b[0m", result.stdout)
 
             forced = run_cli(["diff", str(first), str(second), "--color"], env={"NO_COLOR": ""})

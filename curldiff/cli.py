@@ -4,13 +4,74 @@ import argparse
 import json
 import os
 import sys
+import time
 
 from . import __version__
 from .curl_parse import parse_curl
-from .diff import apply_ignores, render_diff, structural_diff
+from .diff import (
+    apply_ignores,
+    count_fields,
+    count_ignored_fields,
+    icons_for_encoding,
+    render_baseline_saved,
+    render_diff,
+    render_diff_report,
+    render_parse_summary,
+    structural_diff,
+)
 from .errors import CurldiffError
-from .replay import replay_request
+from .replay import replay_request_detailed
 from .serve import serve
+
+_REPLAY_EXAMPLE = "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users"
+
+_NO_ARGS_TEXT = """curldiff %s — replay a curl command and see exactly which JSON fields changed.
+
+No login. No cloud. Zero collection setup.
+
+Examples:
+  curldiff parse -c "curl 'http://localhost:3000/api/users/1'"
+  curldiff replay -c "curl 'http://localhost:3000/api/users/1'" --label users
+  curldiff serve
+  curldiff diff baseline.json current.json
+
+Run 'curldiff --help' for all commands and options.""" % __version__
+
+
+def _stream_encoding(stream):
+    return getattr(stream, "encoding", None) or "utf-8"
+
+
+def _write(text, stream):
+    """Write text to ``stream`` without ever raising UnicodeEncodeError."""
+    try:
+        stream.write(text)
+    except UnicodeEncodeError:
+        encoding = _stream_encoding(stream)
+        stream.write(text.encode(encoding, "backslashreplace").decode(encoding))
+
+
+def _write_line(text, stream):
+    _write(text + "\n", stream)
+
+
+def _report_error(exc, stream=None):
+    stream = sys.stderr if stream is None else stream
+    _write_line("curldiff: %s" % exc, stream)
+    hint = getattr(exc, "hint", None) or "curldiff --help"
+    _write_line("Try: %s" % hint, stream)
+
+
+class _FriendlyParser(argparse.ArgumentParser):
+    """Argument parser that prints a concrete example command on errors."""
+
+    example = _REPLAY_EXAMPLE
+
+    def error(self, message):
+        _write_line("curldiff: error: %s" % message, sys.stderr)
+        _write_line("Try: %s" % (self.example or "curldiff --help"), sys.stderr)
+        _write_line("Run '%s --help' for all options." % self.prog, sys.stderr)
+        self.exit(2)
 
 
 def _load_json_file(path):
@@ -18,9 +79,15 @@ def _load_json_file(path):
         with open(path, "r", encoding="utf-8-sig") as handle:
             return json.load(handle)
     except OSError as exc:
-        raise CurldiffError("cannot read %s: %s" % (path, exc)) from exc
+        raise CurldiffError(
+            "cannot read %s: %s" % (path, exc),
+            "Check the file path, then run: curldiff diff baseline.json current.json",
+        ) from exc
     except ValueError as exc:
-        raise CurldiffError("invalid JSON in %s: %s" % (path, exc)) from exc
+        raise CurldiffError(
+            "invalid JSON in %s: %s" % (path, exc),
+            "Fix the JSON syntax, then run: curldiff diff baseline.json current.json",
+        ) from exc
 
 
 def _enable_windows_ansi():
@@ -73,6 +140,10 @@ def _output_format(args):
     return getattr(args, "format", "text")
 
 
+def _stdout_icons():
+    return icons_for_encoding(_stream_encoding(sys.stdout))
+
+
 def _add_output_options(parser):
     parser.add_argument("--json", action="store_true", help="print structured JSON output")
     colors = parser.add_mutually_exclusive_group()
@@ -81,33 +152,92 @@ def _add_output_options(parser):
 
 
 def _cmd_parse(args):
+    started = time.perf_counter()
     request = parse_curl(args.curl)
-    print(json.dumps(request, indent=2))
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    if _output_format(args) == "json":
+        _write_line(json.dumps(request, indent=2), sys.stdout)
+    else:
+        _write_line(
+            render_parse_summary(
+                request,
+                elapsed_ms=elapsed_ms,
+                color=_use_color(args),
+                icons=_stdout_icons(),
+            ),
+            sys.stdout,
+        )
     return 0
 
 
 def _cmd_replay(args):
-    result = replay_request(
+    started = time.perf_counter()
+    result, stats = replay_request_detailed(
         args.curl,
         label=args.label,
         ignore=args.ignore,
         save=args.save,
         timeout=args.timeout,
     )
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
     if _output_format(args) == "json":
-        print(json.dumps(result, indent=2))
-    elif result.get("baseline_saved"):
-        print("baseline saved")
+        _write_line(json.dumps(result, indent=2), sys.stdout)
+        return result["status"]
+    color = _use_color(args)
+    icons = _stdout_icons()
+    if result.get("baseline_saved"):
+        _write_line(
+            render_baseline_saved(
+                stats["method"],
+                stats["url"],
+                elapsed_ms=elapsed_ms,
+                fields_compared=stats["fields_compared"],
+                color=color,
+                icons=icons,
+            ),
+            sys.stdout,
+        )
     else:
-        print(render_diff(result.get("diff", []), "text", color=_use_color(args)))
+        _write_line(
+            render_diff_report(
+                result.get("diff", []),
+                elapsed_ms=elapsed_ms,
+                fields_compared=stats["fields_compared"],
+                ignored=stats["ignored"],
+                color=color,
+                icons=icons,
+            ),
+            sys.stdout,
+        )
     return result["status"]
 
 
 def _cmd_diff(args):
-    before = _load_json_file(args.a)
-    after = _load_json_file(args.b)
-    entries = structural_diff(apply_ignores(before, args.ignore), apply_ignores(after, args.ignore))
-    print(render_diff(entries, _output_format(args), color=_use_color(args)))
+    started = time.perf_counter()
+    before_raw = _load_json_file(args.a)
+    after_raw = _load_json_file(args.b)
+    before = apply_ignores(before_raw, args.ignore)
+    after = apply_ignores(after_raw, args.ignore)
+    entries = structural_diff(before, after)
+    if _output_format(args) == "json":
+        _write_line(render_diff(entries, "json"), sys.stdout)
+        return 1 if entries else 0
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    ignored = max(
+        count_ignored_fields(before_raw, args.ignore),
+        count_ignored_fields(after_raw, args.ignore),
+    )
+    _write_line(
+        render_diff_report(
+            entries,
+            elapsed_ms=elapsed_ms,
+            fields_compared=count_fields(before_raw),
+            ignored=ignored,
+            color=_use_color(args),
+            icons=_stdout_icons(),
+        ),
+        sys.stdout,
+    )
     return 1 if entries else 0
 
 
@@ -116,20 +246,23 @@ def _cmd_serve(args):
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(
+    parser = _FriendlyParser(
         prog="curldiff",
         description="Replay a curl command and see exactly which JSON fields changed.",
         epilog="Run 'curldiff <command> --help' for command-specific options.",
     )
+    parser.example = _REPLAY_EXAMPLE
     parser.add_argument("--version", action="version", version="curldiff %s" % __version__)
     subcommands = parser.add_subparsers(dest="command", required=True)
 
     parse_parser = subcommands.add_parser(
         "parse",
         help="parse a curl command into a request",
-        description="Parse a curl command string into {method, url, headers, body} JSON.",
+        description="Parse a curl command string into {method, url, headers, body} JSON (default) or a one-line summary (--format text).",
     )
+    parse_parser.example = "curldiff parse -c \"curl 'http://localhost:3000/api/users/1'\""
     parse_parser.add_argument("-c", "--curl", dest="curl", required=True, help="curl command string")
+    parse_parser.add_argument("--format", choices=("text", "json"), default="json", help="output format (default: json)")
     _add_output_options(parse_parser)
     parse_parser.set_defaults(func=_cmd_parse)
 
@@ -141,6 +274,7 @@ def build_parser():
             "then structurally diff later responses against it."
         ),
     )
+    replay_parser.example = _REPLAY_EXAMPLE
     replay_parser.add_argument("-c", "--curl", dest="curl", required=True, help="curl command string")
     replay_parser.add_argument("--label", default=None, help="baseline name (default: slug of METHOD url)")
     replay_parser.add_argument("--ignore", default="", help="comma-separated field names or dotted paths")
@@ -155,6 +289,7 @@ def build_parser():
         help="structurally diff two JSON files",
         description="Structurally diff two JSON files; exit 0 when equal, 1 when different, 2 on error.",
     )
+    diff_parser.example = "curldiff diff baseline.json current.json"
     diff_parser.add_argument("a", help="baseline JSON file")
     diff_parser.add_argument("b", help="current JSON file")
     diff_parser.add_argument("--ignore", default="", help="comma-separated field names or dotted paths")
@@ -167,6 +302,7 @@ def build_parser():
         help="start the local diff UI",
         description="Start the loopback-only single-page UI for pasting curl commands and inspecting diffs.",
     )
+    serve_parser.example = "curldiff serve --host 127.0.0.1 --port 8765"
     serve_parser.add_argument("--host", default="127.0.0.1", help="loopback host to bind")
     serve_parser.add_argument("--port", type=int, default=8765, help="port to bind")
     serve_parser.set_defaults(func=_cmd_serve)
@@ -175,10 +311,25 @@ def build_parser():
 
 
 def main(argv=None):
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if not args_list:
+        _write_line(_NO_ARGS_TEXT, sys.stderr)
+        return 2
     parser = build_parser()
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(args_list)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 2
     try:
         return args.func(args)
     except CurldiffError as exc:
-        print("curldiff: %s" % exc, file=sys.stderr)
+        _report_error(exc)
+        return 2
+    except UnicodeEncodeError as exc:
+        _write_line("curldiff: cannot encode output for this terminal: %s" % exc, sys.stderr)
+        _write_line("Try: set PYTHONIOENCODING=utf-8", sys.stderr)
+        return 2
+    except Exception as exc:
+        _write_line("curldiff: unexpected error: %s" % exc, sys.stderr)
+        _write_line("Try: curldiff --help", sys.stderr)
         return 2

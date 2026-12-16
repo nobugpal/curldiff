@@ -47,34 +47,68 @@ pip install .
 
 # 1. First replay saves a baseline and exits 0
 curldiff replay -c "curl 'http://localhost:3000/api/users/1'"
-# baseline saved
+# ✔ baseline saved  GET http://localhost:3000/api/users/1  (52 ms, 5 fields)
 
 # 2. Change backend code, restart, run the same command again
 curldiff replay -c "curl 'http://localhost:3000/api/users/1'"
-# value_changed user.name: "Ada" -> "Grace"     (exit 1)
+# ⚠ 3 differences  (43 ms, 5 fields compared · 1 ignored)
+#   ! type_changed active: boolean -> string
+#   ✚ added email: "ada@example.com"
+#   ~ value_changed name: "Ada" -> "Ada Lovelace"
+#   summary: 1 added · 0 removed · 1 value_changed · 1 type_changed · 1 ignored · 43 ms   (exit 1)
 
 # 3. Accept the new response as the baseline (resets it)
 curldiff replay -c "curl 'http://localhost:3000/api/users/1'" --save
-# baseline saved
+# ✔ baseline saved  GET http://localhost:3000/api/users/1  (40 ms, 6 fields)
 ```
 
 ## Real terminal output
 
-`curldiff diff before.json after.json --color` (four entry types, semantic ANSI colors: green = added, red = removed, yellow = changed / type_changed):
+Human-readable text mode leads with one status line, indents one row per change, and ends with a summary panel. Captured from real runs:
 
-```ansi
-[33mtype_changed active: boolean -> string[0m
-[32madded email: "grace@example.com"[0m
-[31mremoved roles: ["admin"][0m
-[33mvalue_changed timestamp: "2026-01-01T00:00:00Z" -> "2026-01-02T00:00:00Z"[0m
-[33mvalue_changed user.name: "Ada" -> "Grace"[0m
+```text
+$ curldiff replay -c "curl 'http://127.0.0.1:52041/api/users/1'" --label users
+✔ baseline saved  GET http://127.0.0.1:52041/api/users/1  (52 ms, 5 fields)
+[exit 0]
+
+$ curldiff replay -c "curl 'http://127.0.0.1:52041/api/users/1'" --label users --ignore updated_at
+✔ no differences  (38 ms, 5 fields compared · 1 ignored)
+[exit 0]
+
+$ curldiff replay -c "curl 'http://127.0.0.1:52041/api/users/1'" --label users --ignore updated_at
+⚠ 3 differences  (43 ms, 5 fields compared · 1 ignored)
+  ! type_changed active: boolean -> string
+  ✚ added email: "ada@example.com"
+  ~ value_changed name: "Ada" -> "Ada Lovelace"
+  summary: 1 added · 0 removed · 1 value_changed · 1 type_changed · 1 ignored · 43 ms
+[exit 1]
+
+$ curldiff parse -c "curl -X POST 'http://localhost:3000/api/items' -H 'Content-Type: application/json' -H 'X-Token: abc' -d '{\"name\": \"widget\"}'" --format text
+✔ parsed POST http://localhost:3000/api/items  (2 headers, 18-byte body, 0 ms)
+[exit 0]
 ```
 
-- Colors turn on automatically when stdout is a TTY (and the Windows console supports VT / can be switched to it).
-- `--color` forces ANSI colors and overrides a non-empty `NO_COLOR` (handy for demos/CI logs); `--no-color` or a non-empty `NO_COLOR` disables them. `--color` and `--no-color` are mutually exclusive.
-- Piped output is plain by default; `--color` is the only way to force ANSI into a pipe. JSON output is never colored.
-- Control and non-printable characters in paths are escaped (`\x1b`, `\n`, …) in text output, so JSON keys cannot inject terminal escapes; `--json` output remains valid JSON.
-- Entries are sorted by `path`, so output is deterministic.
+- **Icons:** `✔` ok / `⚠` diff or warning / `✖` error, with row icons `✚` added, `✖` removed, `~` value_changed, `!` type_changed.
+- **ASCII fallback:** when stdout's encoding cannot represent the icons (for example `PYTHONIOENCODING=cp1252` or `ascii`), curldiff automatically switches to `[OK]`, `[!]`, `[x]`, `+`, `-`, `~`, `!` and `|` separators — never mojibake:
+
+```text
+$ PYTHONUTF8=0 PYTHONIOENCODING=cp1252 curldiff diff a.json b.json
+[!] 2 differences  (0 ms, 2 fields compared)
+  ~ value_changed café: "old" -> "new"
+  ~ value_changed value: 1 -> 2
+  summary: 0 added | 0 removed | 2 value_changed | 0 type_changed | 0 ignored | 0 ms
+
+$ PYTHONUTF8=0 PYTHONIOENCODING=ascii curldiff diff a.json b.json
+[!] 2 differences  (0 ms, 2 fields compared)
+  ~ value_changed caf\xe9: "old" -> "new"
+  ~ value_changed value: 1 -> 2
+  summary: 0 added | 0 removed | 2 value_changed | 0 type_changed | 0 ignored | 0 ms
+```
+
+- **Colors:** green = added, red = removed, yellow = value_changed / type_changed. Colors turn on automatically when stdout is a TTY (and the Windows console supports VT / can be switched to it). `--color` forces ANSI colors and overrides a non-empty `NO_COLOR` (handy for demos/CI logs); `--no-color` or a non-empty `NO_COLOR` disables them. `--color` and `--no-color` are mutually exclusive.
+- **Pipes and JSON:** piped output is plain by default; `--color` is the only way to force ANSI into a pipe. `--json` / `--format json` output is always pure JSON — no icons, colors, or summary panel — and stays machine-parsable.
+- **Safe text:** control and non-printable characters in paths are escaped (`\x1b`, `\n`, …) in text output, so JSON keys cannot inject terminal escapes; `--json` output remains valid JSON with original paths. Entries are sorted by `path`, so output is deterministic.
+- **Friendly errors:** every failure prints `curldiff: <what went wrong>` plus a runnable `Try: <next command>` on stderr and exits `2`; tracebacks are never shown.
 
 ## For AI Agents
 
@@ -86,11 +120,11 @@ curldiff replay -c "curl 'http://localhost:3000/api/users/1'" --save
 | --- | --- | --- | --- |
 | `0` | Baseline saved, or no differences | `baseline saved` / `no differences` / JSON | — |
 | `1` | Structural differences found | text diff or JSON | — |
-| `2` | Usage, curl parse, network/timeout, non-JSON, or file error | — | runtime error: one line `curldiff: <message>`; usage error: argparse `usage:` block plus `curldiff: <command>: error: ...` |
+| `2` | Usage, curl parse, network/timeout, non-JSON, or file error | — | `curldiff: <message>` plus `Try: <runnable example>` (argparse errors print `curldiff: error: <message>`, `Try: ...`, and `Run 'curldiff --help'`; `--help` itself prints the standard argparse `usage:` block) |
 
 ### `--json` output shapes
 
-`parse`, `replay`, and `diff` accept `--json` (`replay`/`diff` also accept `--format json`). `serve` is a UI/server command and does not take `--json`.
+`parse`, `replay`, and `diff` accept `--json` (`parse`/`replay`/`diff` also accept `--format json`; `parse` defaults to JSON and switches to the one-line summary with `--format text`). `serve` is a UI/server command and does not take `--json`. JSON output is never decorated with icons, ANSI colors, or a summary panel.
 
 `curldiff replay -c '<curl>' --label demo --json` — baseline saved on first run:
 
@@ -162,9 +196,9 @@ Use `--ignore timestamp,request_id` to drop dynamic fields before diffing; use `
 
 ## Commands
 
-### `curldiff parse -c '<curl>' [--json] [--color | --no-color]`
+### `curldiff parse -c '<curl>' [--format text|json] [--json] [--color | --no-color]`
 
-Parses `curl` into `{method, url, headers, body}` as JSON (always JSON; `--json` is accepted for symmetry).
+Parses `curl` into `{method, url, headers, body}`. Default output (and `--json` / `--format json`) is JSON; `--format text` prints a concise one-line summary such as `✔ parsed POST http://localhost:3000/api/items  (2 headers, 18-byte body, 0 ms)`.
 
 Supported options: `-X/--request`, repeatable `-H/--header "Name: value"`, `-d/--data/--data-raw/--data-binary`, `-G/--get`, `--compressed`, `-u/--user user:pass` (becomes `Authorization: Basic ...`), `-A/--user-agent`, `-e/--referer`, `-b/--cookie` (becomes a `Cookie` header, repeated values joined with `; `), `--url`, and a bare URL. Header names and methods must be valid HTTP tokens, and header values cannot contain control characters (exit `2` otherwise). `-L/--location`, `-k/--insecure`, `-s/--silent`, `-m/--max-time`, `--connect-timeout`, and other common curl flags are accepted without crashing; unknown options that take a value are skipped rather than breaking parsing.
 
@@ -176,27 +210,27 @@ The method defaults to `GET`, or `POST` when data is present without `-X`. Repea
 
 Executes the request and stores baselines in `.curldiff/baselines/<label>.json` (relative to the current directory). The default label is a slug of `METHOD url`; explicit labels may contain letters, digits, `.`, `_`, and `-`.
 
-- No baseline yet: saves the response and prints `baseline saved` (exit `0`).
-- Baseline exists: prints the structural diff (exit `0` if identical, `1` if different).
+- No baseline yet: saves the response and prints `✔ baseline saved  METHOD URL  (12 ms, 4 fields)` (exit `0`).
+- Baseline exists: prints a status header (`⚠ N differences  (18 ms, 5 fields compared · 1 ignored)` or `✔ no differences  (...)`) followed by indented, icon-prefixed rows and a `summary:` line with per-type counts, ignored-field count, and elapsed ms (exit `0` if identical, `1` if different).
 - `--save`: overwrites the baseline with the current response (exit `0`).
 - `--timeout S`: request timeout in seconds (default `30`); must be finite, positive, and within the platform's socket limit.
-- `--format json` / `--json`: prints `{"status": 0|1, "diff": [...]}` (or `{"status": 0, "baseline_saved": true, "label": ..., "path": ...}`).
-- Text output is colored on a TTY; `--color` forces colors, `--no-color` or `NO_COLOR=1` disables them.
-- Runtime errors (curl parse, network, timeout, non-JSON response, invalid values) print one line `curldiff: ...` to stderr and exit `2`. Argparse usage errors print its `usage:` block plus `curldiff: error: ...` and also exit `2`.
+- `--format json` / `--json`: prints `{"status": 0|1, "diff": [...]}` (or `{"status": 0, "baseline_saved": true, "label": ..., "path": ...}`) with no icons, ANSI codes, or summary panel.
+- Text output uses Unicode icons and is colored on a TTY; icons automatically fall back to ASCII when stdout cannot encode them, `--color` forces colors, and `--no-color` or `NO_COLOR=1` disables them.
+- Runtime errors (curl parse, network, timeout, non-JSON response, invalid values) print `curldiff: <message>` plus a runnable `Try: <next command>` on stderr and exit `2`. Argparse errors print `curldiff: error: <message>`, `Try: <concrete example>`, and `Run 'curldiff --help' for all options.` (no bare `usage:` dump), and also exit `2`. Tracebacks are never shown.
 - Response bodies are capped at 10 MiB raw and 10 MiB decompressed; larger responses exit `2`.
 
 Baseline files contain the parsed response under `body` and request metadata (`label`, `method`, `url`, `saved_at`, `http_status`, `content_type`) under `meta`.
 
 ### `curldiff diff A.json B.json [--ignore ...] [--format text|json] [--json] [--color | --no-color]`
 
-Structurally diffs two parsed JSON files. Exit `0` when equal after ignores, `1` when different, `2` on read/parse error. `--format json` / `--json` prints the diff entry array. Text output follows the same color rules as `replay`.
+Structurally diffs two parsed JSON files. Exit `0` when equal after ignores, `1` when different, `2` on read/parse error (with a runnable `Try: curldiff diff baseline.json current.json` hint). `--format json` / `--json` prints the bare diff entry array. Text output uses the same status header, icons, summary panel, ASCII fallback, and color rules as `replay`.
 
 ### `curldiff serve [--host 127.0.0.1] [--port 8765]`
 
-Starts a loopback-only single-page UI: paste a curl command, optionally set ignore fields and **Overwrite baseline**, click **Replay**, and inspect a side-by-side panel (green = added, red = removed, yellow = changed). Non-loopback hosts are refused. Requests to `/api/replay` must use `Content-Type: application/json` (otherwise `415`), must have no `Origin` or a same-origin loopback `Origin` (otherwise `403`), and must carry a loopback `Host` header (otherwise `403`).
+Starts a loopback-only single-page UI. Before the first replay it shows an empty state ("Paste a curl command and press Replay") with a copyable example; while a request runs the controls are disabled and the status banner shows a loading state; afterward a clear success/warning/error banner reports the outcome, summary counters show added / removed / changed / type_changed totals, and the side-by-side panel highlights each row (green = added, red = removed, yellow = value_changed, violet = type_changed). Press **Ctrl+Enter** (or Cmd+Enter) to replay, and the layout stacks cleanly on narrow screens. Non-loopback hosts are refused with an explanation and the safe invocation `curldiff serve --host 127.0.0.1`. Requests to `/api/replay` must use `Content-Type: application/json` (otherwise `415`), must have no `Origin` or a same-origin loopback `Origin` (otherwise `403`), and must carry a loopback `Host` header (otherwise `403`); rejection bodies stay JSON with `status`, `error`, and a runnable `hint`.
 
 - `GET /` returns the HTML page.
-- `POST /api/replay` accepts JSON `{"curl": "...", "ignore": "...", "save": false}` and returns JSON with a numeric `status` (the exit code) plus either `diff`, `baseline_saved`, or `error`:
+- `POST /api/replay` accepts JSON `{"curl": "...", "ignore": "...", "save": false}` and returns JSON with a numeric `status` (the exit code) plus either `diff`, `baseline_saved`, or `error` (with a `hint`):
 
 ```sh
 curl -s http://127.0.0.1:8765/api/replay \

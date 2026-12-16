@@ -12,10 +12,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .curl_parse import parse_curl
-from .diff import apply_ignores, structural_diff
+from .diff import apply_ignores, count_fields, count_ignored_fields, structural_diff
 from .errors import CurldiffError
 
 DEFAULT_TIMEOUT = 30.0
+REPLAY_HINT = "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users"
+TIMEOUT_HINT = "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users --timeout 30"
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 _LABEL_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _CHARSET_RE = re.compile(r"charset=([A-Za-z0-9._-]+)", re.IGNORECASE)
@@ -29,7 +31,10 @@ def default_label(method, url):
 
 def _validate_label(label):
     if not isinstance(label, str) or not _LABEL_RE.match(label) or label in (".", ".."):
-        raise CurldiffError("invalid label %r; use letters, digits, '.', '_' or '-'" % (label,))
+        raise CurldiffError(
+            "invalid label %r; use letters, digits, '.', '_' or '-'" % (label,),
+            "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users",
+        )
 
 
 def _zlib_decompress_limited(raw, wbits, limit):
@@ -42,7 +47,10 @@ def _zlib_decompress_limited(raw, wbits, limit):
         piece = decompressor.decompress(pending, remaining + 1)
         total += len(piece)
         if total > limit:
-            raise CurldiffError("decompressed response body exceeds %d bytes" % limit)
+            raise CurldiffError(
+                "decompressed response body exceeds %d bytes" % limit,
+                REPLAY_HINT,
+            )
         if piece:
             parts.append(piece)
         tail = decompressor.unconsumed_tail
@@ -81,7 +89,7 @@ def _decode_body(raw, headers):
     if encoding in ("gzip", "x-gzip", "deflate"):
         raw = _decompress_limited(raw, encoding, MAX_RESPONSE_BYTES)
     elif encoding and encoding != "identity":
-        raise CurldiffError("unsupported Content-Encoding: %s" % encoding)
+        raise CurldiffError("unsupported Content-Encoding: %s" % encoding, REPLAY_HINT)
 
     charset = None
     match = _CHARSET_RE.search(headers.get("Content-Type") or "")
@@ -90,7 +98,10 @@ def _decode_body(raw, headers):
     try:
         return raw.decode(charset or "utf-8-sig")
     except (LookupError, UnicodeDecodeError) as exc:
-        raise CurldiffError("response body is not valid %s: %s" % (charset or "UTF-8", exc)) from exc
+        raise CurldiffError(
+            "response body is not valid %s: %s" % (charset or "UTF-8", exc),
+            REPLAY_HINT,
+        ) from exc
 
 
 def _fetch_json(request_spec, timeout):
@@ -109,12 +120,15 @@ def _fetch_json(request_spec, timeout):
         response = exc
     except (urllib.error.URLError, OSError, ValueError, OverflowError, http.client.HTTPException) as exc:
         reason = getattr(exc, "reason", exc)
-        raise CurldiffError("request failed: %s" % reason) from exc
+        raise CurldiffError(
+            "request failed: %s (check that the server is running and the URL is reachable)" % reason,
+            "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users --timeout 30",
+        ) from exc
 
     try:
         raw = response.read(MAX_RESPONSE_BYTES + 1)
         if len(raw) > MAX_RESPONSE_BYTES:
-            raise CurldiffError("response body exceeds %d bytes" % MAX_RESPONSE_BYTES)
+            raise CurldiffError("response body exceeds %d bytes" % MAX_RESPONSE_BYTES, REPLAY_HINT)
         status = getattr(response, "status", None)
         if status is None:
             status = response.getcode()
@@ -124,14 +138,20 @@ def _fetch_json(request_spec, timeout):
     except CurldiffError:
         raise
     except (OSError, ValueError, http.client.HTTPException) as exc:
-        raise CurldiffError("request failed: %s" % exc) from exc
+        raise CurldiffError(
+            "request failed: %s" % exc,
+            "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users --timeout 30",
+        ) from exc
     finally:
         response.close()
 
     try:
         parsed = json.loads(text)
     except ValueError as exc:
-        raise CurldiffError("response is not valid JSON: %s" % exc) from exc
+        raise CurldiffError(
+            "response is not valid JSON: %s (curldiff diffs JSON responses only)" % exc,
+            "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users",
+        ) from exc
     return {"status": status, "content_type": content_type, "body": parsed}
 
 
@@ -151,20 +171,32 @@ def _save_baseline(path, label, request_spec, fetched):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     except OSError as exc:
-        raise CurldiffError("cannot save baseline %s: %s" % (path, exc)) from exc
+        raise CurldiffError(
+            "cannot save baseline %s: %s" % (path, exc),
+            "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users --save",
+        ) from exc
 
 
 def _load_baseline(path):
     try:
         raw = path.read_text(encoding="utf-8-sig")
     except OSError as exc:
-        raise CurldiffError("cannot read baseline %s: %s" % (path, exc)) from exc
+        raise CurldiffError(
+            "cannot read baseline %s: %s" % (path, exc),
+            "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users --save",
+        ) from exc
     try:
         payload = json.loads(raw)
     except ValueError as exc:
-        raise CurldiffError("baseline %s is not valid JSON: %s" % (path, exc)) from exc
+        raise CurldiffError(
+            "baseline %s is not valid JSON: %s" % (path, exc),
+            "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users --save",
+        ) from exc
     if not isinstance(payload, dict) or "body" not in payload:
-        raise CurldiffError("baseline %s is missing its 'body' field" % path)
+        raise CurldiffError(
+            "baseline %s is missing its 'body' field" % path,
+            "curldiff replay -c \"curl 'http://localhost:3000/api/users/1'\" --label users --save",
+        )
     return payload["body"]
 
 
@@ -173,11 +205,11 @@ def _validate_timeout(timeout):
     try:
         timeout = float(timeout)
     except (TypeError, ValueError) as exc:
-        raise CurldiffError("timeout must be a number") from exc
+        raise CurldiffError("timeout must be a number", TIMEOUT_HINT) from exc
     if not math.isfinite(timeout):
-        raise CurldiffError("timeout must be a finite number")
+        raise CurldiffError("timeout must be a finite number", TIMEOUT_HINT)
     if timeout <= 0:
-        raise CurldiffError("timeout must be greater than zero")
+        raise CurldiffError("timeout must be greater than zero", TIMEOUT_HINT)
     try:
         probe = socket.socket()
     except OSError:
@@ -186,17 +218,21 @@ def _validate_timeout(timeout):
     try:
         probe.settimeout(timeout)
     except (OverflowError, ValueError, OSError) as exc:
-        raise CurldiffError("timeout is too large for this platform: %s" % timeout) from exc
+        raise CurldiffError(
+            "timeout is too large for this platform: %s" % timeout,
+            TIMEOUT_HINT,
+        ) from exc
     finally:
         probe.close()
     return timeout
 
 
-def replay_request(curl_command, label=None, ignore=None, save=False, timeout=DEFAULT_TIMEOUT, baseline_dir=None):
-    """Execute ``curl_command`` and save or diff against its baseline.
+def replay_request_detailed(curl_command, label=None, ignore=None, save=False, timeout=DEFAULT_TIMEOUT, baseline_dir=None):
+    """Like :func:`replay_request`, but also return human-readable stats.
 
-    Returns ``{"status": 0, "baseline_saved": True, ...}`` when a baseline is
-    written, or ``{"status": 0|1, "diff": [...]}`` when comparing.
+    Returns ``(result, stats)`` where ``stats`` has ``method``, ``url``,
+    ``fields_compared`` (leaf values in the baseline response) and
+    ``ignored`` (fields hidden by ``--ignore``).
     """
     request_spec = parse_curl(curl_command)
     timeout = _validate_timeout(timeout)
@@ -210,13 +246,42 @@ def replay_request(curl_command, label=None, ignore=None, save=False, timeout=DE
     path = directory / ("%s.json" % label)
 
     fetched = _fetch_json(request_spec, timeout)
+    stats = {
+        "method": request_spec["method"],
+        "url": request_spec["url"],
+        "fields_compared": None,
+        "ignored": 0,
+    }
 
     if save or not path.exists():
         _save_baseline(path, label, request_spec, fetched)
-        return {"status": 0, "baseline_saved": True, "label": label, "path": str(path)}
+        stats["fields_compared"] = count_fields(fetched["body"])
+        return {"status": 0, "baseline_saved": True, "label": label, "path": str(path)}, stats
 
     baseline_body = _load_baseline(path)
     before = apply_ignores(baseline_body, ignore)
     after = apply_ignores(fetched["body"], ignore)
     entries = structural_diff(before, after)
-    return {"status": 1 if entries else 0, "diff": entries}
+    stats["fields_compared"] = count_fields(baseline_body)
+    stats["ignored"] = max(
+        count_ignored_fields(baseline_body, ignore),
+        count_ignored_fields(fetched["body"], ignore),
+    )
+    return {"status": 1 if entries else 0, "diff": entries}, stats
+
+
+def replay_request(curl_command, label=None, ignore=None, save=False, timeout=DEFAULT_TIMEOUT, baseline_dir=None):
+    """Execute ``curl_command`` and save or diff against its baseline.
+
+    Returns ``{"status": 0, "baseline_saved": True, ...}`` when a baseline is
+    written, or ``{"status": 0|1, "diff": [...]}`` when comparing.
+    """
+    result, _stats = replay_request_detailed(
+        curl_command,
+        label=label,
+        ignore=ignore,
+        save=save,
+        timeout=timeout,
+        baseline_dir=baseline_dir,
+    )
+    return result

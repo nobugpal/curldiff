@@ -10,6 +10,8 @@ from .errors import CurldiffError
 from .replay import replay_request
 
 MAX_BODY_BYTES = 1024 * 1024
+SERVE_HINT = "curldiff serve --host 127.0.0.1 --port 8765"
+API_HINT = "curl -X POST http://127.0.0.1:8765/api/replay -H 'Content-Type: application/json' -d '{\"curl\": \"curl http://localhost:3000/api/users/1\"}'"
 
 PAGE_HTML = """<!doctype html>
 <html lang="en">
@@ -18,32 +20,80 @@ PAGE_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>curldiff</title>
 <style>
-  :root { color-scheme: light; --ink: #1f2937; --muted: #6b7280; --line: #d1d5db; --bg: #f8fafc; --card: #ffffff; }
+  :root {
+    color-scheme: light;
+    --ink: #111827;
+    --muted: #6b7280;
+    --line: #d1d5db;
+    --bg: #f8fafc;
+    --card: #ffffff;
+    --ok-bg: #dcfce7;
+    --ok-ink: #166534;
+    --warn-bg: #fef9c3;
+    --warn-ink: #854d0e;
+    --err-bg: #fee2e2;
+    --err-ink: #991b1b;
+    --accent: #111827;
+  }
   * { box-sizing: border-box; }
   body { margin: 0; font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
   main { max-width: 1100px; margin: 0 auto; padding: 32px 20px 48px; }
+  header { margin-bottom: 20px; }
   h1 { margin: 0; font-size: 28px; letter-spacing: -0.02em; }
-  .tagline { margin: 4px 0 24px; color: var(--muted); }
+  .tagline { margin: 4px 0 0; color: var(--muted); }
+  .card { border: 1px solid var(--line); border-radius: 12px; background: var(--card); padding: 16px; }
   label { display: block; margin-bottom: 6px; font-weight: 600; }
   textarea { width: 100%; min-height: 120px; padding: 12px; font: 13px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); resize: vertical; }
-  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+  textarea:disabled { background: #f3f4f6; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
   #ignore { flex: 1 1 220px; min-width: 0; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: var(--card); color: var(--ink); }
   .check { display: flex; align-items: center; gap: 6px; margin: 0; font-weight: 400; white-space: nowrap; }
-  button { padding: 9px 20px; border: 0; border-radius: 8px; background: #111827; color: #fff; font: 600 15px/1.2 inherit; cursor: pointer; }
-  button:disabled { opacity: 0.6; cursor: wait; }
-  #status { min-height: 22px; margin: 16px 0 8px; color: var(--muted); }
-  #status.error { color: #b91c1c; }
-  .panel { border: 1px solid var(--line); border-radius: 10px; background: var(--card); overflow: hidden; }
+  button { display: inline-flex; align-items: center; gap: 8px; padding: 9px 20px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; font: 600 15px/1.2 inherit; cursor: pointer; }
+  button:hover:not(:disabled) { background: #1f2937; }
+  button:disabled { opacity: 0.65; cursor: progress; }
+  .kbd-hint { color: var(--muted); font-size: 13px; }
+  .banner { display: flex; align-items: flex-start; gap: 10px; margin: 16px 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+  .banner .icon { flex: 0 0 auto; font-weight: 700; line-height: 1.5; }
+  .banner .banner-body { min-width: 0; }
+  .banner .hint { margin-top: 4px; color: var(--muted); font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
+  .banner.idle { color: var(--muted); }
+  .banner.loading { border-color: #bfdbfe; background: #eff6ff; color: #1e40af; }
+  .banner.success { border-color: #86efac; background: var(--ok-bg); color: var(--ok-ink); }
+  .banner.warn { border-color: #fde047; background: var(--warn-bg); color: var(--warn-ink); }
+  .banner.error { border-color: #fca5a5; background: var(--err-bg); color: var(--err-ink); }
+  .summary { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+  .summary[hidden] { display: none; }
+  .counter { display: inline-flex; align-items: baseline; gap: 6px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); font-size: 13px; color: var(--muted); }
+  .counter strong { color: var(--ink); font-size: 14px; }
+  .counter.added strong { color: var(--ok-ink); }
+  .counter.removed strong { color: var(--err-ink); }
+  .counter.changed strong { color: var(--warn-ink); }
+  .counter.type_changed strong { color: #5b21b6; }
+  .panel { border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden; }
   .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); }
-  .columns h2 { margin: 0; padding: 10px 12px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); background: var(--card); }
+  .columns h2 { margin: 0; padding: 10px 12px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); background: var(--card); }
+  .empty-state { padding: 28px 20px; text-align: center; color: var(--muted); }
+  .empty-state strong { display: block; margin-bottom: 6px; color: var(--ink); font-size: 16px; }
+  .empty-state p { margin: 0 0 10px; }
+  .empty-state pre { display: inline-block; max-width: 100%; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-x: auto; text-align: left; }
+  .empty-state[hidden] { display: none; }
   .diff-row { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); border-top: 1px solid var(--line); }
   .diff-row:first-child { border-top: 0; }
   .diff-row > div { padding: 10px 12px; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; background: var(--card); }
-  .diff-row.added .new { background: #dcfce7; }
-  .diff-row.removed .old { background: #fee2e2; }
-  .diff-row.changed .old, .diff-row.changed .new { background: #fef9c3; }
   .diff-row .empty { color: #9ca3af; }
-  @media (max-width: 640px) { .columns, .diff-row { grid-template-columns: 1fr; } .columns h2:nth-child(2) { display: none; } }
+  .diff-row.added .new { background: var(--ok-bg); }
+  .diff-row.removed .old { background: var(--err-bg); }
+  .diff-row.value_changed .old, .diff-row.value_changed .new, .diff-row.changed .old, .diff-row.changed .new { background: var(--warn-bg); }
+  .diff-row.type_changed .old, .diff-row.type_changed .new { background: #ede9fe; }
+  @media (max-width: 700px) {
+    main { padding: 20px 12px 32px; }
+    .controls { align-items: stretch; }
+    #ignore { flex-basis: 100%; }
+    button { width: 100%; justify-content: center; }
+    .columns, .diff-row { grid-template-columns: 1fr; }
+    .columns h2:nth-child(2) { display: none; }
+    .diff-row > div.old:empty { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -52,18 +102,36 @@ PAGE_HTML = """<!doctype html>
     <h1>curldiff</h1>
     <p class="tagline">No login. No cloud. Zero collection setup.</p>
   </header>
-  <section>
+  <section class="card" aria-label="Curl input">
     <label for="curl">Paste a curl command</label>
     <textarea id="curl" spellcheck="false" placeholder="curl -X POST 'http://localhost:3000/api/items' -H 'Content-Type: application/json' -d '{&quot;a&quot;: 1}'"></textarea>
     <div class="controls">
       <input id="ignore" type="text" placeholder="ignore fields (comma-separated)" aria-label="Ignore fields">
       <label class="check"><input id="save" type="checkbox"> Overwrite baseline</label>
       <button id="replay" type="button">Replay</button>
+      <span class="kbd-hint">or press Ctrl+Enter</span>
     </div>
   </section>
-  <p id="status" role="status" aria-live="polite"></p>
-  <section class="panel" aria-label="Response diff">
+  <div id="status" class="banner idle" role="status" aria-live="polite" data-state="idle">
+    <span class="icon" id="status-icon" aria-hidden="true">•</span>
+    <span class="banner-body">
+      <span id="status-text">Ready — paste a curl command and press Replay.</span>
+      <div id="hint" class="hint" hidden></div>
+    </span>
+  </div>
+  <section id="summary" class="summary" aria-label="Change summary" hidden>
+    <span class="counter added"><strong id="count-added">0</strong> added</span>
+    <span class="counter removed"><strong id="count-removed">0</strong> removed</span>
+    <span class="counter changed"><strong id="count-changed">0</strong> changed</span>
+    <span class="counter type_changed"><strong id="count-type_changed">0</strong> type_changed</span>
+  </section>
+  <section id="panel" class="panel" aria-label="Response diff">
     <div class="columns"><h2>Baseline</h2><h2>Current</h2></div>
+    <div id="empty" class="empty-state">
+      <strong>Paste a curl command and press Replay</strong>
+      <p>The first run saves a baseline; every later run shows exactly which fields changed.</p>
+      <pre><code>curl 'http://localhost:3000/api/users/1'</code></pre>
+    </div>
     <div id="diff"></div>
   </section>
 </main>
@@ -75,7 +143,50 @@ PAGE_HTML = """<!doctype html>
   var saveInput = document.getElementById("save");
   var replayButton = document.getElementById("replay");
   var statusEl = document.getElementById("status");
+  var statusIcon = document.getElementById("status-icon");
+  var statusText = document.getElementById("status-text");
+  var hintEl = document.getElementById("hint");
+  var panelEl = document.getElementById("panel");
+  var emptyEl = document.getElementById("empty");
   var diffEl = document.getElementById("diff");
+  var summaryEl = document.getElementById("summary");
+  var countAdded = document.getElementById("count-added");
+  var countRemoved = document.getElementById("count-removed");
+  var countChanged = document.getElementById("count-changed");
+  var countTypeChanged = document.getElementById("count-type_changed");
+  var busy = false;
+
+  function setStatus(state, icon, text, hint) {
+    statusEl.className = "banner " + state;
+    statusEl.setAttribute("data-state", state);
+    statusIcon.textContent = icon;
+    statusText.textContent = text;
+    if (hint) {
+      hintEl.textContent = hint;
+      hintEl.hidden = false;
+    } else {
+      hintEl.textContent = "";
+      hintEl.hidden = true;
+    }
+  }
+
+  function setBusy(loading) {
+    busy = loading;
+    replayButton.disabled = loading;
+    replayButton.textContent = loading ? "Replaying…" : "Replay";
+    curlInput.disabled = loading;
+    ignoreInput.disabled = loading;
+    saveInput.disabled = loading;
+    panelEl.setAttribute("aria-busy", loading ? "true" : "false");
+  }
+
+  function resetSummary() {
+    countAdded.textContent = "0";
+    countRemoved.textContent = "0";
+    countChanged.textContent = "0";
+    countTypeChanged.textContent = "0";
+    summaryEl.hidden = true;
+  }
 
   function pretty(value) {
     if (typeof value === "string") return value;
@@ -86,7 +197,7 @@ PAGE_HTML = """<!doctype html>
   function makeCell(className, text) {
     var cell = document.createElement("div");
     cell.className = className;
-    if (text === null) {
+    if (text === null || text === undefined) {
       cell.textContent = "—";
       cell.classList.add("empty");
     } else {
@@ -97,14 +208,11 @@ PAGE_HTML = """<!doctype html>
 
   function renderDiff(entries) {
     diffEl.replaceChildren();
-    if (!entries.length) {
-      statusEl.textContent = "No differences";
-      statusEl.className = "";
-      return;
-    }
-    statusEl.textContent = entries.length + (entries.length === 1 ? " change" : " changes");
-    statusEl.className = "";
+    var counts = { added: 0, removed: 0, value_changed: 0, type_changed: 0 };
     entries.forEach(function (entry) {
+      if (Object.prototype.hasOwnProperty.call(counts, entry.type)) {
+        counts[entry.type] += 1;
+      }
       var path = entry.path || "$";
       var row = document.createElement("div");
       var oldText = null;
@@ -117,30 +225,43 @@ PAGE_HTML = """<!doctype html>
         kind = "removed";
         oldText = "removed " + path + "\\n" + pretty(entry.value);
       } else if (entry.type === "type_changed") {
+        kind = "type_changed";
         oldText = "type_changed " + path + "\\n" + entry.from_type;
         newText = "type_changed " + path + "\\n" + entry.to_type;
       } else {
+        kind = "value_changed";
         oldText = "value_changed " + path + "\\n" + pretty(entry.from);
         newText = "value_changed " + path + "\\n" + pretty(entry.to);
       }
       row.className = "diff-row " + kind;
+      row.setAttribute("data-kind", kind);
+      row.setAttribute("data-path", path);
       row.appendChild(makeCell("old", oldText));
       row.appendChild(makeCell("new", newText));
       diffEl.appendChild(row);
     });
+    countAdded.textContent = String(counts.added);
+    countRemoved.textContent = String(counts.removed);
+    countChanged.textContent = String(counts.value_changed);
+    countTypeChanged.textContent = String(counts.type_changed);
+    summaryEl.hidden = false;
   }
 
   async function replay() {
+    if (busy) return;
     var curl = curlInput.value.trim();
     if (!curl) {
-      statusEl.textContent = "Paste a curl command first.";
-      statusEl.className = "error";
+      emptyEl.hidden = true;
+      diffEl.replaceChildren();
+      resetSummary();
+      setStatus("error", "✖", "Paste a curl command first.", "Example: curl 'http://localhost:3000/api/users/1'");
+      curlInput.focus();
       return;
     }
-    replayButton.disabled = true;
-    replayButton.textContent = "Replaying…";
-    statusEl.textContent = "Running request…";
-    statusEl.className = "";
+    emptyEl.hidden = true;
+    resetSummary();
+    setBusy(true);
+    setStatus("loading", "…", "Running request…", "");
     try {
       var response = await fetch("/api/replay", {
         method: "POST",
@@ -149,27 +270,32 @@ PAGE_HTML = """<!doctype html>
       });
       var data = await response.json();
       if (data.error || data.status === 2) {
-        statusEl.textContent = data.error || "Request failed";
-        statusEl.className = "error";
         diffEl.replaceChildren();
+        resetSummary();
+        setStatus("error", "✖", data.error || "Request failed", data.hint || "");
       } else if (data.baseline_saved) {
-        statusEl.textContent = "baseline saved";
-        statusEl.className = "";
         diffEl.replaceChildren();
+        resetSummary();
+        setStatus("success", "✔", "Baseline saved — run the same command again to see changes.", "");
+      } else if (!data.diff || !data.diff.length) {
+        diffEl.replaceChildren();
+        renderDiff([]);
+        setStatus("success", "✔", "No differences", "");
       } else {
-        renderDiff(data.diff || []);
+        renderDiff(data.diff);
+        setStatus("warn", "⚠", data.diff.length + (data.diff.length === 1 ? " difference" : " differences"), "");
       }
     } catch (err) {
-      statusEl.textContent = "Request failed: " + err;
-      statusEl.className = "error";
+      diffEl.replaceChildren();
+      resetSummary();
+      setStatus("error", "✖", "Request failed: " + err, "Check that curldiff serve is still running, then try again.");
     } finally {
-      replayButton.disabled = false;
-      replayButton.textContent = "Replay";
+      setBusy(false);
     }
   }
 
   replayButton.addEventListener("click", replay);
-  curlInput.addEventListener("keydown", function (event) {
+  document.addEventListener("keydown", function (event) {
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
       event.preventDefault();
       replay();
@@ -260,27 +386,50 @@ class Handler(BaseHTTPRequestHandler):
         body = (json.dumps(payload, ensure_ascii=True) + "\n").encode("utf-8")
         self._send(status, "application/json; charset=utf-8", body)
 
+    def _reject(self, status, error, hint):
+        self._send_json(status, {"status": 2, "error": error, "hint": hint})
+
     def do_GET(self):
         if not _host_header_allowed(self.headers.get("Host")):
-            self._send_json(403, {"status": 2, "error": "forbidden host"})
+            self._reject(
+                403,
+                "forbidden host: curldiff serve only accepts loopback Host headers",
+                SERVE_HINT,
+            )
             return
         if urlparse(self.path).path == "/":
             self._send(200, "text/html; charset=utf-8", PAGE_HTML.encode("utf-8"))
         else:
-            self._send_json(404, {"status": 2, "error": "not found"})
+            self._reject(404, "not found", "Open http://127.0.0.1:8765/ in a browser")
 
     def do_POST(self):
         if not _host_header_allowed(self.headers.get("Host")):
-            self._send_json(403, {"status": 2, "error": "forbidden host"})
+            self._reject(
+                403,
+                "forbidden host: curldiff serve only accepts loopback Host headers",
+                SERVE_HINT,
+            )
             return
         if urlparse(self.path).path != "/api/replay":
-            self._send_json(404, {"status": 2, "error": "not found"})
+            self._reject(404, "not found", API_HINT)
             return
         if not _origin_allowed(self.headers.get("Origin"), self.server.server_address[1]):
-            self._send_json(403, {"status": 2, "error": "forbidden origin"})
+            self._reject(
+                403,
+                "forbidden origin: cross-origin requests are rejected to protect local baselines",
+                "Open http://%s:%d/ directly instead of calling the API cross-origin"
+                % (
+                    "127.0.0.1" if self.server.server_address[0] in ("0.0.0.0", "") else self.server.server_address[0],
+                    self.server.server_address[1],
+                ),
+            )
             return
         if not _is_json_content_type(self.headers.get("Content-Type")):
-            self._send_json(415, {"status": 2, "error": "Content-Type must be application/json"})
+            self._reject(
+                415,
+                "Content-Type must be application/json",
+                API_HINT,
+            )
             return
 
         try:
@@ -288,22 +437,38 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             length = -1
         if length < 0 or length > MAX_BODY_BYTES:
-            self._send_json(400, {"status": 2, "error": "invalid Content-Length"})
+            self._reject(
+                400,
+                "invalid Content-Length (max %d bytes)" % MAX_BODY_BYTES,
+                API_HINT,
+            )
             return
 
         raw = self.rfile.read(length)
         try:
             payload = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as exc:
-            self._send_json(400, {"status": 2, "error": "invalid JSON body: %s" % exc})
+            self._reject(
+                400,
+                "invalid JSON body: %s" % exc,
+                API_HINT,
+            )
             return
         if not isinstance(payload, dict):
-            self._send_json(400, {"status": 2, "error": "request body must be a JSON object"})
+            self._reject(
+                400,
+                "request body must be a JSON object",
+                API_HINT,
+            )
             return
 
         curl = payload.get("curl")
         if not isinstance(curl, str) or not curl.strip():
-            self._send_json(400, {"status": 2, "error": "'curl' must be a non-empty string"})
+            self._reject(
+                400,
+                "'curl' must be a non-empty string",
+                "{\"curl\": \"curl 'http://localhost:3000/api/users/1'\"}",
+            )
             return
 
         ignore = payload.get("ignore", "")
@@ -312,18 +477,18 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(ignore, list):
             ignore = ",".join(str(item) for item in ignore)
         elif not isinstance(ignore, str):
-            self._send_json(400, {"status": 2, "error": "'ignore' must be a string or list of strings"})
+            self._reject(400, "'ignore' must be a string or list of strings", API_HINT)
             return
 
         save = payload.get("save", False)
         if not isinstance(save, bool):
-            self._send_json(400, {"status": 2, "error": "'save' must be a boolean"})
+            self._reject(400, "'save' must be a boolean", API_HINT)
             return
 
         try:
             result = replay_request(curl, ignore=ignore, save=save)
         except CurldiffError as exc:
-            result = {"status": 2, "error": str(exc)}
+            result = {"status": 2, "error": str(exc), "hint": getattr(exc, "hint", None) or API_HINT}
         self._send_json(200, result)
 
 
@@ -333,22 +498,35 @@ def _check_loopback(host):
     try:
         address = ipaddress.ip_address(host)
     except ValueError as exc:
-        raise CurldiffError("host must be a loopback address (got %r)" % host) from exc
+        raise CurldiffError(
+            "host must be a loopback address (got %r)" % host,
+            SERVE_HINT,
+        ) from exc
     if not address.is_loopback:
-        raise CurldiffError("refusing to bind non-loopback host %r" % host)
+        raise CurldiffError(
+            "refusing to bind non-loopback host %r: the UI can replay arbitrary curls and "
+            "write baselines, so it only listens on loopback" % host,
+            "curldiff serve --host 127.0.0.1",
+        )
 
 
 def serve(host="127.0.0.1", port=8765):
     """Run the local UI server until interrupted."""
     _check_loopback(host)
     if not isinstance(port, int) or not 0 <= port <= 65535:
-        raise CurldiffError("port must be between 0 and 65535")
+        raise CurldiffError(
+            "port must be between 0 and 65535",
+            SERVE_HINT,
+        )
 
     server_class = _Server6 if ":" in host else _Server
     try:
         server = server_class((host, port), Handler)
     except OSError as exc:
-        raise CurldiffError("cannot bind %s:%s: %s" % (host, port, exc)) from exc
+        raise CurldiffError(
+            "cannot bind %s:%s: %s" % (host, port, exc),
+            "curldiff serve --host 127.0.0.1 --port 8765",
+        ) from exc
 
     actual_port = server.server_address[1]
     display_host = "[%s]" % host if ":" in host else host
