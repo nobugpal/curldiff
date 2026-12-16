@@ -70,7 +70,7 @@ _VALUE_FLAGS = {
     "--trace", "--trace-ascii", "--stderr",
 }
 
-_SHORT_WITH_VALUE = {"-X", "-H", "-d", "-u"}
+_SHORT_WITH_VALUE = {"-X", "-H", "-d", "-u", "-A", "-e", "-b", "-m"}
 
 
 def _is_http_url(value):
@@ -194,6 +194,20 @@ def parse_curl(command):
             user, pass_part = value.split(":", 1)
             encoded = base64.b64encode((user + ":" + pass_part).encode("utf-8")).decode("ascii")
             _set_header(headers, "Authorization", "Basic " + encoded)
+        elif name in ("-A", "--user-agent"):
+            value, index = _next_value(tokens, index, inline, token)
+            _set_header(headers, "User-Agent", value)
+        elif name in ("-e", "--referer"):
+            value, index = _next_value(tokens, index, inline, token)
+            _set_header(headers, "Referer", value)
+        elif name in ("-b", "--cookie"):
+            value, index = _next_value(tokens, index, inline, token)
+            previous = next(
+                (header_value for header_name, header_value in headers.items()
+                 if header_name.lower() == "cookie"),
+                None,
+            )
+            _set_header(headers, "Cookie", "%s; %s" % (previous, value) if previous else value)
         elif name == "--url":
             value, index = _next_value(tokens, index, inline, token)
             if not _is_http_url(value):
